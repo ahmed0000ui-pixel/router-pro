@@ -108,7 +108,10 @@ data class QuotaConfig(
     val planName: String = "باقة 140 جيجا",
     val totalGb: Double = 140.0,
     val usedGb: Double = 0.0,
-    val renewalDay: Int = 1
+    val renewalDay: Int = 1,
+    val isp: String = "WE",
+    val lastSyncedAt: Long = 0L,
+    val renewalDateText: String = ""
 )
 
 data class WifiConfig(
