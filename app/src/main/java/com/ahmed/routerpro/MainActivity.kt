@@ -409,7 +409,10 @@ private fun RouterProApp() {
                                         store.saveWifiConfig(it)
                                         wifiConfig = it
                                     },
-                                    onOpenRouterAction = { openRouterAction(it) }
+                                    onOpenRouterAction = { openRouterAction(it) },
+                                    routerInfo = routerInfo,
+                                    adminUser = adminUser,
+                                    adminPass = adminPass
                                 )
 
                                 AppTab.DIAG -> DiagnosticsAndDnsScreen(
@@ -423,7 +426,10 @@ private fun RouterProApp() {
                                     pingResults = pingResults,
                                     isPinging = isPinging,
                                     onRunPingTest = { runPingSuite() },
-                                    onOpenRouterAction = { openRouterAction(it) }
+                                    onOpenRouterAction = { openRouterAction(it) },
+                                    routerInfo = routerInfo,
+                                    adminUser = adminUser,
+                                    adminPass = adminPass
                                 )
 
                                 AppTab.WEB -> RouterWebViewScreen(
@@ -461,7 +467,8 @@ private fun RouterProApp() {
                                         store.setDarkMode(it)
                                         darkMode = it
                                     },
-                                    onOpenRouterAction = { openRouterAction(it) }
+                                    onOpenRouterAction = { openRouterAction(it) },
+                                    routerInfo = routerInfo
                                 )
                             }
                         }
