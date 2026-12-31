@@ -30,11 +30,34 @@ private fun baseAutofillJs(
         .joinToString(", ")
     return """
         (function() {
-          var u = document.querySelector('$uSel');
-          var p = document.querySelector('$pSel');
-          if (u) { u.focus(); u.value = '$u'; u.dispatchEvent(new Event('input', {bubbles:true})); u.dispatchEvent(new Event('change', {bubbles:true})); }
-          if (p) { p.focus(); p.value = '$p'; p.dispatchEvent(new Event('input', {bubbles:true})); p.dispatchEvent(new Event('change', {bubbles:true})); }
-          return (u || p) ? 'OK' : 'NOT_FOUND';
+          function setVal(el, val) {
+            if (!el) return;
+            try {
+              var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+              if (setter) setter.call(el, val); else el.value = val;
+            } catch (e) { el.value = val; }
+            try {
+              el.focus();
+              el.dispatchEvent(new Event('input', {bubbles:true}));
+              el.dispatchEvent(new Event('change', {bubbles:true}));
+            } catch (e) {}
+          }
+          function fillDoc(doc) {
+            if (!doc) return false;
+            var u = doc.querySelector('$uSel');
+            var p = doc.querySelector('$pSel');
+            if (u) setVal(u, '$u');
+            if (p) setVal(p, '$p');
+            return !!(u || p);
+          }
+          if (fillDoc(document)) return 'OK';
+          var frames = document.querySelectorAll('iframe, frame');
+          for (var i = 0; i < frames.length; i++) {
+            try {
+              if (fillDoc(frames[i].contentDocument)) return 'OK';
+            } catch (e) {}
+          }
+          return 'NOT_FOUND';
         })();
     """.trimIndent()
 }
