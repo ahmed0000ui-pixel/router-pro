@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -56,8 +57,24 @@ import com.ahmed.routerpro.model.RouterAction
 import com.ahmed.routerpro.net.NetworkTools
 import java.util.Locale
 
-private fun String.parseNum(fallback: Double = 0.0): Double =
-    replace("٫", ".").replace(",", ".").trim().toDoubleOrNull() ?: fallback
+private fun String.parseNum(fallback: Double = 0.0): Double {
+    val ascii = buildString(length) {
+        for (ch in this@parseNum) {
+            when (ch) {
+                in '٠'..'٩' -> append('0' + (ch - '٠'))
+                in '۰'..'۹' -> append('0' + (ch - '۰'))
+                '٫' -> append('.')
+                else -> append(ch)
+            }
+        }
+    }.trim()
+    val normalized = if (ascii.contains(',') && ascii.contains('.')) {
+        ascii.replace(",", "")
+    } else {
+        ascii.replace(',', '.')
+    }
+    return normalized.toDoubleOrNull() ?: fallback
+}
 
 @Composable
 fun DiagnosticsAndDnsScreen(
@@ -112,6 +129,9 @@ private fun DslTab(
     onSave: (DslStats) -> Unit,
     onOpenDslPage: () -> Unit
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
     var downRate by remember(stats) { mutableStateOf(if (stats.downRateKbps > 0) String.format(Locale.US, "%.1f", stats.downRateKbps / 1000.0) else "") }
     var downMax by remember(stats) { mutableStateOf(if (stats.downMaxKbps > 0) String.format(Locale.US, "%.1f", stats.downMaxKbps / 1000.0) else "") }
     var upRate by remember(stats) { mutableStateOf(if (stats.upRateKbps > 0) String.format(Locale.US, "%.1f", stats.upRateKbps / 1000.0) else "") }
@@ -120,6 +140,11 @@ private fun DslTab(
     var pkg by remember(stats) { mutableStateOf(stats.packageMbps.toString()) }
 
     val diagnosis = remember(stats) { NetworkTools.analyzeDsl(stats) }
+    val efficiencyPct = remember(stats) {
+        if (stats.downRateKbps > 0 && stats.packageMbps > 0) {
+            ((stats.downRateKbps / 1000.0) / stats.packageMbps * 100.0).toInt().coerceIn(0, 100)
+        } else 0
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -154,9 +179,45 @@ private fun DslTab(
                         trackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
                 }
+                if (efficiencyPct > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    StatusPill(
+                        "استفادة السرعة: $efficiencyPct% من باقة ${stats.packageMbps} ميجا",
+                        when {
+                            efficiencyPct >= 85 -> AppColors.Emerald
+                            efficiencyPct >= 60 -> AppColors.Amber
+                            else -> AppColors.Rose
+                        }
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 diagnosis.recommendations.forEach { tip ->
                     Text("• $tip", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (stats.downRateKbps > 0 || stats.downSnrDb > 0.0) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val report = buildString {
+                                appendLine("تقرير فحص خط الإنترنت (راوتر برو):")
+                                appendLine("- السرعة الفعلية: ${String.format(Locale.US, "%.1f", stats.downRateKbps / 1000.0)} Mbps")
+                                appendLine("- أقصى سرعة للخط: ${String.format(Locale.US, "%.1f", stats.downMaxKbps / 1000.0)} Mbps")
+                                appendLine("- سرعة الرفع: ${String.format(Locale.US, "%.1f", stats.upRateKbps / 1000.0)} Mbps")
+                                appendLine("- SNR: ${String.format(Locale.US, "%.1f", stats.downSnrDb)} dB")
+                                appendLine("- Attenuation: ${String.format(Locale.US, "%.1f", stats.downAttnDb)} dB")
+                                appendLine("- سرعة الباقة: ${stats.packageMbps} Mbps")
+                                appendLine("- التقييم: ${diagnosis.qualityLabel} (${diagnosis.healthScore}%)")
+                                appendLine("- الملخص: ${diagnosis.summary}")
+                            }.trim()
+                            clipboard.setText(AnnotatedString(report))
+                            Toast.makeText(context, "تم نسخ التقرير — جاهز ترسله للدعم الفني", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("نسخ تقرير للدعم الفني")
+                    }
                 }
             }
         }
@@ -214,15 +275,16 @@ private fun DslTab(
                     Button(
                         onClick = {
                             onSave(
-                                DslStats(
-                                    downRateKbps = (downRate.parseNum() * 1000).toInt(),
-                                    downMaxKbps = (downMax.parseNum() * 1000).toInt(),
-                                    upRateKbps = (upRate.parseNum() * 1000).toInt(),
-                                    downSnrDb = snr.parseNum(),
-                                    downAttnDb = attn.parseNum(),
+                                stats.copy(
+                                    downRateKbps = (downRate.parseNum() * 1000).toInt().coerceAtLeast(0),
+                                    downMaxKbps = (downMax.parseNum() * 1000).toInt().coerceAtLeast(0),
+                                    upRateKbps = (upRate.parseNum() * 1000).toInt().coerceAtLeast(0),
+                                    downSnrDb = snr.parseNum().coerceAtLeast(0.0),
+                                    downAttnDb = attn.parseNum().coerceAtLeast(0.0),
                                     packageMbps = pkg.parseNum(30.0).toInt().coerceAtLeast(1)
                                 )
                             )
+                            Toast.makeText(context, "تم تحليل وحفظ قراءات الخط", Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.weight(1f)
                     ) { Text("تحليل وحفظ") }
@@ -243,6 +305,11 @@ private fun PingTab(
     isPinging: Boolean,
     onRun: () -> Unit
 ) {
+    val okResults = remember(results) { results.filter { it.ok } }
+    val bestPing = okResults.minOfOrNull { it.avgMs }
+    val avgPing = if (okResults.isNotEmpty()) okResults.map { it.avgMs }.average().toInt() else null
+    val maxLoss = results.maxOfOrNull { it.packetLossPct } ?: 0
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -267,6 +334,35 @@ private fun PingTab(
                         Icon(Icons.Rounded.NetworkCheck, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("بدء قياس البنج")
+                    }
+                }
+            }
+        }
+
+        if (results.isNotEmpty()) {
+            val verdict = when {
+                okResults.isEmpty() || maxLoss >= 50 -> "غير مستقر" to AppColors.Rose
+                avgPing != null && avgPing <= 60 && maxLoss == 0 -> "ممتاز للألعاب" to AppColors.Emerald
+                avgPing != null && avgPing <= 110 && maxLoss <= 10 -> "جيد ومقبول" to AppColors.Amber
+                else -> "لاج ملحوظ" to AppColors.Rose
+            }
+            item {
+                GlassCard(glowColor = verdict.second) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("ملخص الألعاب والثبات", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                        StatusPill(verdict.first, verdict.second)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Best: ${bestPing?.let { "$it ms" } ?: "--"}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            Text("Avg: ${avgPing?.let { "$it ms" } ?: "--"}", style = MaterialTheme.typography.bodySmall)
+                            Text("Max Loss: $maxLoss%", style = MaterialTheme.typography.bodySmall, color = if (maxLoss > 0) AppColors.Rose else AppColors.Emerald)
+                        }
                     }
                 }
             }
@@ -374,6 +470,15 @@ private fun DnsTab(onOpenDnsPage: () -> Unit) {
                         Spacer(Modifier.width(4.dp))
                         Text("نسخ البديل")
                     }
+                }
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString("${dns.primary} / ${dns.secondary}"))
+                        Toast.makeText(context, "تم نسخ الأساسي والبديل معاً", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("نسخ الاثنين معاً")
                 }
             }
         }
