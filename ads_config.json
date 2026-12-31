@@ -1,0 +1,9 @@
+{
+  "ads_enabled": false,
+  "banner_enabled": false,
+  "interstitial_enabled": false,
+  "interstitial_every_clicks": 4,
+  "use_test_ads": true,
+  "banner_unit_id": "ca-app-pub-3940256099942544/6300978111",
+  "interstitial_unit_id": "ca-app-pub-3940256099942544/1033173712"
+}
