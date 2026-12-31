@@ -77,6 +77,12 @@ class SecureStore(context: Context) {
     fun isDarkMode(): Boolean = prefs.getBoolean("dark_mode", true)
     fun setDarkMode(enabled: Boolean) = prefs.edit().putBoolean("dark_mode", enabled).apply()
 
+    fun isOnboardingDone(): Boolean = prefs.getBoolean("onboarding_done_v2", false)
+    fun setOnboardingDone(done: Boolean) = prefs.edit().putBoolean("onboarding_done_v2", done).apply()
+
+    fun getSelectedModel(): String = prefs.getString("selected_model", "كشف تلقائي") ?: "كشف تلقائي"
+    fun setSelectedModel(model: String) = prefs.edit().putString("selected_model", model).apply()
+
     fun getCustomGatewayIp(): String = prefs.getString("custom_gateway", "") ?: ""
     fun getAdminUser(): String = getSecret("admin_user")
     fun getAdminPass(): String = getSecret("admin_pass")
