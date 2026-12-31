@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.SettingsBackupRestore
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -66,6 +67,7 @@ fun HomeDashboard(
     quota: QuotaConfig,
     dslDiagnosis: DslDiagnosis,
     onRefresh: () -> Unit,
+    onSyncQuota: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenWifiQr: () -> Unit,
     onOpenDsl: () -> Unit,
@@ -77,12 +79,14 @@ fun HomeDashboard(
     val remainGb = (quota.totalGb - quota.usedGb).coerceAtLeast(0.0)
     val remainRatio = if (quota.totalGb > 0) (remainGb / quota.totalGb).toFloat().coerceIn(0f, 1f) else 0f
     val daysLeft = computeDaysUntilRenewal(quota.renewalDay)
-    val dailyBudgetGb = if (daysLeft > 0) remainGb / daysLeft else 0.0
+    val divisorDays = daysLeft.coerceAtLeast(1)
+    val dailyBudgetGb = remainGb / divisorDays
     val dailyText = if (dailyBudgetGb >= 1.0) {
-        String.format(Locale.US, "%.1f GB / يوم", dailyBudgetGb)
+        "المتاح يومياً: ${String.format(Locale.US, "%.1f", dailyBudgetGb)} جيجا"
     } else {
-        "${(dailyBudgetGb * 1024).toInt()} MB / يوم"
+        "المتاح يومياً: ${(dailyBudgetGb * 1024).toInt()} ميجا"
     }
+    val renewalLabel = if (daysLeft == 0) "التجديد اليوم" else "باقي $daysLeft يوم للتجديد"
 
     val heroGlow = if (routerInfo.isReachable) AppColors.Emerald else AppColors.Rose
 
@@ -146,6 +150,7 @@ fun HomeDashboard(
                     Surface(
                         shape = CircleShape,
                         color = Color.White.copy(alpha = 0.08f),
+                        contentColor = Color.White,
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                         modifier = Modifier.size(44.dp)
                     ) {
@@ -157,7 +162,7 @@ fun HomeDashboard(
                                     color = AppColors.Cyan
                                 )
                             } else {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "تحديث", tint = Color.White)
+                                Icon(Icons.Rounded.Refresh, contentDescription = "تحديث", tint = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                     }
@@ -181,20 +186,59 @@ fun HomeDashboard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            quota.planName,
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleSmall
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                quota.planName,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            if (quota.lastSyncedAt > 0L) {
+                                StatusPill(text = quota.isp, color = AppColors.Emerald)
+                            }
+                        }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "متاح ${String.format(Locale.US, "%.1f", remainGb)} جيجا • باقي $daysLeft يوم للتجديد",
+                            "متاح ${String.format(Locale.US, "%.1f", remainGb)} جيجا • $renewalLabel",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(6.dp))
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            StatusPill(text = dailyText, color = AppColors.Cyan)
+                        StatusPill(text = dailyText, color = AppColors.Cyan)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                onClick = onSyncQuota,
+                                shape = CircleShape,
+                                color = AppColors.Emerald.copy(alpha = 0.16f),
+                                contentColor = AppColors.Emerald,
+                                border = BorderStroke(1.dp, AppColors.Emerald.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Sync, null, tint = AppColors.Emerald, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        "تحديث من الشركة",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AppColors.Emerald
+                                    )
+                                }
+                            }
+                            Text(
+                                text = formatLastSync(quota.lastSyncedAt),
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                     Spacer(Modifier.width(12.dp))
@@ -218,7 +262,8 @@ fun HomeDashboard(
                             Text(
                                 if (deviceCount > 0) "$deviceCount جهاز" else "اضغط للفحص",
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -299,5 +344,19 @@ private fun computeDaysUntilRenewal(renewalDay: Int): Int {
     val today = now.get(Calendar.DAY_OF_MONTH)
     val maxDay = now.getActualMaximum(Calendar.DAY_OF_MONTH)
     val target = renewalDay.coerceIn(1, maxDay)
-    return if (target >= today) (target - today).coerceAtLeast(1) else (maxDay - today + target)
+    return if (target >= today) target - today else maxDay - today + target
+}
+
+private fun formatLastSync(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "تقدير يدوي"
+    val diffMin = ((System.currentTimeMillis() - timestampMs) / 60000L).coerceAtLeast(0L)
+    return when {
+        diffMin < 1L -> "مُحدّث الآن"
+        diffMin < 60L -> "منذ $diffMin د"
+        diffMin < 1440L -> "منذ ${diffMin / 60L} س"
+        else -> {
+            val cal = Calendar.getInstance().apply { timeInMillis = timestampMs }
+            String.format(Locale.US, "%02d/%02d", cal.get(Calendar.DAY_OF_MONTH), cal.get(Calendar.MONTH) + 1)
+        }
+    }
 }
