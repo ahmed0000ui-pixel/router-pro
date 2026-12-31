@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,7 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
@@ -86,7 +86,23 @@ fun HomeDashboard(
     } else {
         "المتاح يومياً: ${(dailyBudgetGb * 1024).toInt()} ميجا"
     }
-    val renewalLabel = if (daysLeft == 0) "التجديد اليوم" else "باقي $daysLeft يوم للتجديد"
+    val renewalLabel = when {
+        quota.renewalDateText.isNotBlank() && daysLeft == 0 -> "التجديد اليوم (${quota.renewalDateText})"
+        quota.renewalDateText.isNotBlank() -> "التجديد ${quota.renewalDateText} • باقي $daysLeft يوم"
+        daysLeft == 0 -> "التجديد اليوم"
+        else -> "باقي $daysLeft يوم للتجديد"
+    }
+
+    val quotaAccent = when {
+        quota.totalGb > 0 && remainRatio <= 0.10f -> AppColors.Rose
+        quota.totalGb > 0 && remainRatio <= 0.25f -> AppColors.Amber
+        else -> AppColors.Cyan
+    }
+    val quotaRingColors = if (quota.totalGb > 0 && remainRatio <= 0.25f) {
+        listOf(quotaAccent, quotaAccent, quotaAccent)
+    } else {
+        listOf(AppColors.Cyan, AppColors.Emerald, AppColors.Cyan)
+    }
 
     val heroGlow = if (routerInfo.isReachable) AppColors.Emerald else AppColors.Rose
 
@@ -149,9 +165,9 @@ fun HomeDashboard(
 
                     Surface(
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.08f),
-                        contentColor = Color.White,
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)),
                         modifier = Modifier.size(44.dp)
                     ) {
                         IconButton(onClick = onRefresh, enabled = !isDetecting) {
@@ -179,7 +195,7 @@ fun HomeDashboard(
         }
 
         item {
-            GlassCard(glowColor = AppColors.Cyan, onClick = onOpenVault) {
+            GlassCard(glowColor = quotaAccent, onClick = onOpenVault) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -202,12 +218,24 @@ fun HomeDashboard(
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "متاح ${String.format(Locale.US, "%.1f", remainGb)} جيجا • $renewalLabel",
+                            "متاح ${String.format(Locale.US, "%.1f", remainGb)} من ${String.format(Locale.US, "%.0f", quota.totalGb)} جيجا",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Text(
+                            renewalLabel,
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.height(6.dp))
-                        StatusPill(text = dailyText, color = AppColors.Cyan)
+                        LinearProgressIndicator(
+                            progress = { remainRatio },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(6.dp)),
+                            color = quotaAccent,
+                            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+                        )
+                        Spacer(Modifier.height(7.dp))
+                        StatusPill(text = dailyText, color = quotaAccent)
                         Spacer(Modifier.height(8.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -245,7 +273,8 @@ fun HomeDashboard(
                     QuotaRingGauge(
                         progress = remainRatio,
                         centerTitle = String.format(Locale.US, "%.0f", remainGb),
-                        centerSubtitle = "GB"
+                        centerSubtitle = "GB",
+                        ringColors = quotaRingColors
                     )
                 }
             }
