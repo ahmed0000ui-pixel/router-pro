@@ -3,6 +3,8 @@ package com.ahmed.routerpro.ads
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.runtime.Composable
@@ -13,7 +15,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.ahmed.routerpro.model.AdConfig
 import com.google.android.gms.ads.AdError
@@ -34,9 +35,8 @@ import java.util.concurrent.TimeUnit
 
 object AdManager {
 
-    // لما ترفع المستودع، بدّل PUT_YOUR_USERNAME باسم حسابك على GitHub
     private const val REMOTE_CONFIG_URL =
-        "https://raw.githubusercontent.com/PUT_YOUR_USERNAME/router-pro/main/ads_config.json"
+        "https://raw.githubusercontent.com/ahmed0000ui-pixel/router-pro/main/ads_config.json"
 
     // معرّفات اختبار رسمية من Google AdMob
     const val TEST_BANNER_ID = "ca-app-pub-3940256099942544/6300978111"
@@ -44,6 +44,8 @@ object AdManager {
 
     private const val PREFS = "router_pro_ads_cache"
     private const val KEY_JSON = "config_json"
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
@@ -58,6 +60,14 @@ object AdManager {
     var config by mutableStateOf(AdConfig())
         private set
 
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     fun initCached(context: Context) {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_JSON, null)
         if (!raw.isNullOrBlank()) {
@@ -69,7 +79,6 @@ object AdManager {
     }
 
     suspend fun refreshRemoteConfig(context: Context) {
-        if (REMOTE_CONFIG_URL.contains("PUT_YOUR_USERNAME")) return
         val appCtx = context.applicationContext
         val body = withContext(Dispatchers.IO) {
             runCatching {
@@ -88,11 +97,13 @@ object AdManager {
                 .edit()
                 .putString(KEY_JSON, body)
                 .apply()
-            config = parsed
-            if (parsed.adsEnabled) {
-                ensureSdkAndPreload(appCtx)
-            } else {
-                interstitialAd = null
+            runOnMain {
+                config = parsed
+                if (parsed.adsEnabled) {
+                    ensureSdkAndPreload(appCtx)
+                } else {
+                    interstitialAd = null
+                }
             }
         }
     }
@@ -114,39 +125,52 @@ object AdManager {
     }.getOrDefault(AdConfig())
 
     private fun ensureSdkAndPreload(appCtx: Context) {
-        if (!sdkInitialized) {
-            sdkInitialized = true
-            MobileAds.initialize(appCtx) {
-                if (config.adsEnabled && config.interstitialEnabled) {
-                    preloadInterstitial(appCtx)
+        runOnMain {
+            if (!sdkInitialized) {
+                sdkInitialized = true
+                runCatching {
+                    MobileAds.initialize(appCtx) {
+                        if (config.adsEnabled && config.interstitialEnabled) {
+                            preloadInterstitial(appCtx)
+                        }
+                    }
+                }.onFailure {
+                    sdkInitialized = false
                 }
+            } else if (config.adsEnabled && config.interstitialEnabled) {
+                preloadInterstitial(appCtx)
             }
-        } else if (config.adsEnabled && config.interstitialEnabled) {
-            preloadInterstitial(appCtx)
         }
     }
 
     private fun preloadInterstitial(appCtx: Context) {
-        if (isLoadingInterstitial || interstitialAd != null) return
-        if (!config.adsEnabled || !config.interstitialEnabled) return
-        isLoadingInterstitial = true
-        val unitId = if (config.useTestAds) TEST_INTERSTITIAL_ID else config.interstitialUnitId
-        InterstitialAd.load(
-            appCtx,
-            unitId,
-            AdRequest.Builder().build(),
-            object : InterstitialAdLoadCallback() {
-                override fun onAdLoaded(ad: InterstitialAd) {
-                    interstitialAd = ad
-                    isLoadingInterstitial = false
-                }
+        runOnMain {
+            if (isLoadingInterstitial || interstitialAd != null) return@runOnMain
+            if (!config.adsEnabled || !config.interstitialEnabled) return@runOnMain
+            isLoadingInterstitial = true
+            val unitId = if (config.useTestAds) TEST_INTERSTITIAL_ID else config.interstitialUnitId
+            runCatching {
+                InterstitialAd.load(
+                    appCtx,
+                    unitId,
+                    AdRequest.Builder().build(),
+                    object : InterstitialAdLoadCallback() {
+                        override fun onAdLoaded(ad: InterstitialAd) {
+                            interstitialAd = ad
+                            isLoadingInterstitial = false
+                        }
 
-                override fun onAdFailedToLoad(error: LoadAdError) {
-                    interstitialAd = null
-                    isLoadingInterstitial = false
-                }
+                        override fun onAdFailedToLoad(error: LoadAdError) {
+                            interstitialAd = null
+                            isLoadingInterstitial = false
+                        }
+                    }
+                )
+            }.onFailure {
+                interstitialAd = null
+                isLoadingInterstitial = false
             }
-        )
+        }
     }
 
     fun maybeShowInterstitial(context: Context, onContinue: () -> Unit) {
@@ -181,7 +205,7 @@ object AdManager {
                 onContinue()
             }
         }
-        ad.show(activity)
+        runCatching { ad.show(activity) }.onFailure { onContinue() }
     }
 }
 
@@ -204,7 +228,7 @@ fun AdBannerSlot(adConfig: AdConfig) {
         var adViewRef by remember { mutableStateOf<AdView?>(null) }
         DisposableEffect(Unit) {
             onDispose {
-                adViewRef?.destroy()
+                runCatching { adViewRef?.destroy() }
                 adViewRef = null
             }
         }
