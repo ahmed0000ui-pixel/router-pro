@@ -55,8 +55,7 @@ object RouterAutomationEngine {
     private val macRegex = Regex("""\b(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b""")
 
     /**
-     * إعادة تشغيل الراوتر فعلياً من داخل التطبيق.
-     * استدعِها فقط بعد تأكيد صريح من المستخدم داخل Dialog.
+     * إعادة تشغيل الراوتر فعلياً بعد تأكيد صريح من المستخدم.
      */
     suspend fun rebootRouter(
         context: Context,
@@ -77,7 +76,8 @@ object RouterAutomationEngine {
             session = session,
             routerInfo = routerInfo,
             action = RouterAction.REBOOT,
-            menuKeywords = listOf("reboot", "restart", "إعادة التشغيل", "إعادة تشغيل", "system", "management", "maintenance")
+            parentKeywords = listOf("management", "system", "maintenance", "admin", "advanced", "الإدارة", "النظام"),
+            targetKeywords = listOf("reboot", "restart", "reset", "إعادة التشغيل", "إعادة تشغيل")
         )
 
         val res = decodeJsString(session.eval(rebootClickJs()))
@@ -88,7 +88,7 @@ object RouterAutomationEngine {
             )
             else -> AutomationResult.NeedsManualAction(
                 RouterAction.REBOOT,
-                "لم نتمكن من تأكيد زر إعادة التشغيل في هذا الموديل — افتح صفحة إعادة التشغيل للتنفيذ بضغطة واحدة."
+                "لم نتمكن من تأكيد زر إعادة التشغيل في هذا الموديل — تم فتح صفحة إعادة التشغيل لإتمامها بضغطة واحدة."
             )
         }
     }
@@ -121,12 +121,13 @@ object RouterAutomationEngine {
                 session = session,
                 routerInfo = routerInfo,
                 action = RouterAction.MAC_FILTER,
-                menuKeywords = listOf("mac filter", "macfilter", "access control", "blacklist", "حظر", "filter", "security", "wlan")
+                parentKeywords = listOf("security", "wlan", "wifi", "local network", "network", "الأمان", "الشبكة"),
+                targetKeywords = listOf("mac filter", "macfilter", "access control", "blacklist", "filter", "حظر")
             )
 
             val firstAttempt = decodeJsString(session.eval(macFilterActionJs(mac, block)))
             val finalStatus = if (firstAttempt == "OPENED_NEW_FORM") {
-                delay(750)
+                delay(800)
                 decodeJsString(session.eval(macFilterActionJs(mac, block)))
             } else {
                 firstAttempt
@@ -134,7 +135,7 @@ object RouterAutomationEngine {
 
             when (finalStatus) {
                 "BLOCK_SUBMITTED" -> AutomationResult.Success(Unit, "تم إرسال أمر حظر الجهاز ($mac) للراوتر.")
-                "ALREADY_PRESENT" -> AutomationResult.Success(Unit, "العنوان ($mac) موجود بالفعل في قائمة الفلتر.")
+                "ALREADY_PRESENT" -> AutomationResult.Success(Unit, "العنوان ($mac) موجود بالفعل في قائمة الحظر.")
                 "UNBLOCK_SUBMITTED" -> AutomationResult.Success(Unit, "تم إرسال أمر فك الحظر عن ($mac).")
                 "NOT_FOUND" -> AutomationResult.NeedsManualAction(
                     RouterAction.MAC_FILTER,
@@ -143,6 +144,58 @@ object RouterAutomationEngine {
                 else -> AutomationResult.NeedsManualAction(
                     RouterAction.MAC_FILTER,
                     "واجهة فلتر MAC في هذا الموديل مختلفة — تم فتح الصفحة الجاهزة لإتمام العملية."
+                )
+            }
+        }
+    }
+
+    /**
+     * تحديث اسم شبكة الواي فاي / كلمة المرور / إخفاء الشبكة مباشرة في الراوتر.
+     */
+    suspend fun updateWifiSettings(
+        context: Context,
+        routerInfo: RouterInfo,
+        adminUser: String,
+        adminPass: String,
+        ssid: String,
+        password: String,
+        hidden: Boolean
+    ): AutomationResult<Unit> {
+        val cleanSsid = ssid.trim()
+        if (cleanSsid.isBlank()) {
+            return AutomationResult.Failed("أدخل اسم الشبكة (SSID) أولاً.")
+        }
+        if (password.isNotEmpty() && password.length < 8) {
+            return AutomationResult.Failed("كلمة مرور الواي فاي يجب ألا تقل عن 8 أحرف.")
+        }
+
+        return withSession(
+            context = context,
+            routerInfo = routerInfo,
+            adminUser = adminUser,
+            adminPass = adminPass,
+            autoAcceptConfirm = true
+        ) { session ->
+            val authErr = ensureLoggedIn<Unit>(session, routerInfo, adminUser, adminPass)
+            if (authErr != null) return@withSession authErr
+
+            navigateToAction(
+                session = session,
+                routerInfo = routerInfo,
+                action = RouterAction.WIFI,
+                parentKeywords = listOf("wlan", "wireless", "wifi", "local network", "network", "الواي فاي"),
+                targetKeywords = listOf("wlan basic", "wlan settings", "wireless settings", "ssid", "basic", "wifi")
+            )
+
+            val res = decodeJsString(session.eval(wifiUpdateJs(cleanSsid, password, hidden)))
+            when (res) {
+                "WIFI_UPDATED" -> AutomationResult.Success(
+                    Unit,
+                    "تم إرسال إعدادات الواي فاي الجديدة للراوتر — قد يفصل الاتصال ثوانٍ أثناء التطبيق."
+                )
+                else -> AutomationResult.NeedsManualAction(
+                    RouterAction.WIFI,
+                    "واجهة إعدادات الواي فاي في هذا الموديل مختلفة — تم نسخ الباسورد وفتح الصفحة للتطبيق اليدوي."
                 )
             }
         }
@@ -169,36 +222,53 @@ object RouterAutomationEngine {
             session = session,
             routerInfo = routerInfo,
             action = RouterAction.DEVICES,
-            menuKeywords = listOf("connected", "userdevinfo", "client", "dhcp", "lan", "attached", "hosts", "devices", "الأجهزة")
+            parentKeywords = listOf("status", "local network", "network", "lan", "home", "الحالة"),
+            targetKeywords = listOf("connected", "userdevinfo", "client", "dhcp", "attached", "hosts", "devices", "الأجهزة")
         )
 
         val payload = decodeJsJson(session.eval(extractRowsJs()))
         val rows = payload?.optJSONArray("rows") ?: JSONArray()
         val found = linkedMapOf<String, RouterLiveDevice>()
 
+        fun consumeLine(line: String, splitPipe: Boolean) {
+            val macMatch = macRegex.find(line)?.value ?: return
+            val mac = normalizeMac(macMatch) ?: return
+            val ip = ipv4Regex.find(line)?.value.orEmpty()
+            val name = if (splitPipe) {
+                line.split(" | ")
+                    .map { it.trim() }
+                    .firstOrNull { cell ->
+                        cell.isNotBlank() &&
+                            cell.length in 2..40 &&
+                            !ipv4Regex.containsMatchIn(cell) &&
+                            !macRegex.containsMatchIn(cell) &&
+                            cell.none { it == ':' }
+                    }
+                    .orEmpty()
+            } else ""
+            val existing = found[mac]
+            if (existing == null || (existing.ip.isBlank() && ip.isNotBlank()) || (existing.hostName.isBlank() && name.isNotBlank())) {
+                found[mac] = RouterLiveDevice(
+                    ip = ip.ifBlank { existing?.ip.orEmpty() },
+                    mac = mac,
+                    hostName = name.ifBlank { existing?.hostName.orEmpty() }
+                )
+            }
+        }
+
         for (i in 0 until rows.length()) {
-            val rowText = rows.optString(i).trim()
-            val macMatch = macRegex.find(rowText)?.value ?: continue
-            val mac = normalizeMac(macMatch) ?: continue
-            val ip = ipv4Regex.find(rowText)?.value.orEmpty()
-            val name = rowText
-                .split(" | ")
-                .map { it.trim() }
-                .firstOrNull { cell ->
-                    cell.isNotBlank() &&
-                        cell.length in 2..40 &&
-                        !ipv4Regex.containsMatchIn(cell) &&
-                        !macRegex.containsMatchIn(cell) &&
-                        cell.none { it == ':' }
-                }
-                .orEmpty()
-            found[mac] = RouterLiveDevice(ip = ip, mac = mac, hostName = name)
+            consumeLine(rows.optString(i).trim(), splitPipe = true)
+        }
+        if (found.isEmpty()) {
+            payload?.optString("text").orEmpty().lineSequence().forEach { line ->
+                consumeLine(line.trim(), splitPipe = false)
+            }
         }
 
         if (found.isEmpty()) {
             AutomationResult.NeedsManualAction(
                 RouterAction.DEVICES,
-                "لم نعثر على جدول أجهزة بـ MAC في هذه الصفحة — افتح صفحة الأجهزة داخل الراوتر."
+                "لم نعثر على جدول أجهزة بـ MAC في هذه الصفحة — تم فتح صفحة الأجهزة داخل الراوتر."
             )
         } else {
             AutomationResult.Success(
@@ -229,7 +299,8 @@ object RouterAutomationEngine {
             session = session,
             routerInfo = routerInfo,
             action = RouterAction.DSL_INFO,
-            menuKeywords = listOf("dslinfo", "dsl", "xdsl", "vdsl", "adsl", "line status", "wan status", "status")
+            parentKeywords = listOf("status", "internet", "wan", "diagnostics", "الحالة"),
+            targetKeywords = listOf("dslinfo", "dsl", "xdsl", "vdsl", "adsl", "line status", "wan status")
         )
 
         val payload = decodeJsJson(session.eval(extractRowsJs()))
@@ -248,7 +319,7 @@ object RouterAutomationEngine {
         if (parsed == null) {
             AutomationResult.NeedsManualAction(
                 RouterAction.DSL_INFO,
-                "لم نستطع قراءة أرقام الخط تلقائياً في هذا الموديل — افتح صفحة الخط وانسخ القراءات."
+                "لم نستطع قراءة أرقام الخط تلقائياً في هذا الموديل — تم فتح صفحة الخط للمراجعة."
             )
         } else {
             AutomationResult.Success(parsed, "تمت قراءة بيانات الخط من الراوتر بنجاح.")
@@ -261,7 +332,7 @@ object RouterAutomationEngine {
         adminUser: String,
         adminPass: String,
         autoAcceptConfirm: Boolean = false,
-        timeoutMs: Long = 28_000L,
+        timeoutMs: Long = 32_000L,
         block: suspend (AutomationWebSession) -> AutomationResult<T>
     ): AutomationResult<T> {
         if (!isPrivateBaseUrl(routerInfo.baseUrl)) {
@@ -330,19 +401,43 @@ object RouterAutomationEngine {
         session: AutomationWebSession,
         routerInfo: RouterInfo,
         action: RouterAction,
-        menuKeywords: List<String>
+        parentKeywords: List<String>,
+        targetKeywords: List<String>
     ) {
         val base = routerInfo.baseUrl.trimEnd('/')
         val driver = RouterDriverFactory.forBrand(routerInfo.brand)
-        val path = driver.actionPath(action)
-        if (path != "/" && path.isNotBlank()) {
-            session.load("$base$path")
+        val candidates = driver.candidatePaths(action).filter { it.isNotBlank() && it != "/" }
+
+        var firstValidPath: String? = null
+        for (path in candidates) {
+            val loaded = session.load("$base$path")
+            if (!loaded) continue
             delay(850)
+            val state = decodeJsString(session.eval(pageCheckJs(targetKeywords)))
+            if (state == "MATCH") return
+            if (state == "OK" && firstValidPath == null) {
+                firstValidPath = path
+            }
+        }
+        if (firstValidPath != null) {
+            session.load("$base$firstValidPath")
+            delay(900)
             return
         }
-        val clicked = decodeJsString(session.eval(clickMenuItemJs(menuKeywords)))
-        if (clicked == "CLICKED") {
+
+        // تنقل على خطوتين للقوائم المنسدلة أو الفرعية (ZTE / TP-Link / Generic)
+        val directClick = decodeJsString(session.eval(clickMenuItemJs(targetKeywords)))
+        if (directClick == "CLICKED") {
             delay(1400)
+            return
+        }
+        val parentClick = decodeJsString(session.eval(clickMenuItemJs(parentKeywords)))
+        if (parentClick == "CLICKED") {
+            delay(950)
+            val subClick = decodeJsString(session.eval(clickMenuItemJs(targetKeywords)))
+            if (subClick == "CLICKED") {
+                delay(1400)
+            }
         }
     }
 
@@ -356,6 +451,7 @@ object RouterAutomationEngine {
     private fun normalizeMac(raw: String): String? {
         val hex = raw.trim().uppercase(Locale.US).filter { it in '0'..'9' || it in 'A'..'F' }
         if (hex.length != 12) return null
+        if (hex == "000000000000" || hex == "FFFFFFFFFFFF") return null
         return hex.chunked(2).joinToString(":")
     }
 
@@ -434,11 +530,46 @@ object RouterAutomationEngine {
             return 0.0
         }
 
-        val downRate = findRateKbps(listOf("downstream\\s+line\\s+rate", "actual\\s+data\\s+rate\\s+down", "downstream\\s+rate", "line\\s+rate\\s*-\\s*down", "current\\s+rate\\s*down"))
-        val downMax = findRateKbps(listOf("max\\.?\\s+attainable\\s+rate\\s*(?:down)?", "maximum\\s+data\\s+rate\\s*(?:down)?", "attainable\\s+rate\\s*(?:down)?", "max\\s+rate\\s*(?:down)?"))
-        val upRate = findRateKbps(listOf("upstream\\s+line\\s+rate", "actual\\s+data\\s+rate\\s+up", "upstream\\s+rate", "line\\s+rate\\s*-\\s*up"))
-        val snr = findDb(listOf("downstream\\s+snr\\s*(?:margin)?", "snr\\s+margin\\s*(?:\\(down\\)|down)?", "noise\\s+margin\\s*(?:down)?"))
-        val attn = findDb(listOf("downstream\\s+line\\s+attenuation", "line\\s+attenuation\\s*(?:\\(down\\)|down)?", "downstream\\s+attenuation", "attenuation\\s*(?:down)?"))
+        val downRate = findRateKbps(
+            listOf(
+                "downstream\\s+line\\s+rate",
+                "actual\\s+data\\s+rate\\s+down",
+                "downstream\\s+rate",
+                "line\\s+rate\\s*-\\s*down",
+                "current\\s+rate\\s*down"
+            )
+        )
+        val downMax = findRateKbps(
+            listOf(
+                "max\\.?\\s+attainable\\s+rate\\s*(?:down)?",
+                "maximum\\s+data\\s+rate\\s*(?:down)?",
+                "attainable\\s+rate\\s*(?:down)?",
+                "max\\s+rate\\s*(?:down)?"
+            )
+        )
+        val upRate = findRateKbps(
+            listOf(
+                "upstream\\s+line\\s+rate",
+                "actual\\s+data\\s+rate\\s+up",
+                "upstream\\s+rate",
+                "line\\s+rate\\s*-\\s*up"
+            )
+        )
+        val snr = findDb(
+            listOf(
+                "downstream\\s+snr\\s*(?:margin)?",
+                "snr\\s+margin\\s*(?:\\(down\\)|down)?",
+                "noise\\s+margin\\s*(?:down)?"
+            )
+        )
+        val attn = findDb(
+            listOf(
+                "downstream\\s+line\\s+attenuation",
+                "line\\s+attenuation\\s*(?:\\(down\\)|down)?",
+                "downstream\\s+attenuation",
+                "attenuation\\s*(?:down)?"
+            )
+        )
 
         if (downRate == 0 && downMax == 0 && snr == 0.0) return null
         return RouterDslSnapshot(
@@ -448,6 +579,26 @@ object RouterAutomationEngine {
             downSnrDb = snr,
             downAttnDb = attn
         )
+    }
+
+    private fun pageCheckJs(keywords: List<String>): String {
+        val kwJson = JSONArray(keywords.map { it.lowercase(Locale.US) }).toString()
+        return """
+            (function() {
+              try {
+                var txt = ((document.body && document.body.innerText) || '').toLowerCase();
+                var title = (document.title || '').toLowerCase();
+                var all = title + ' ' + txt;
+                if (all.trim().length < 15 && document.querySelectorAll('iframe, frame').length === 0) return 'MISSING';
+                if (title.indexOf('404') !== -1 || all.indexOf('404 not found') !== -1 || all.indexOf('page cannot be found') !== -1) return 'MISSING';
+                var kws = $kwJson;
+                for (var i = 0; i < kws.length; i++) {
+                  if (all.indexOf(kws[i]) !== -1) return 'MATCH';
+                }
+                return 'OK';
+              } catch (e) { return 'OK'; }
+            })();
+        """.trimIndent()
     }
 
     private fun hasPasswordFieldJs(): String = """
@@ -469,35 +620,38 @@ object RouterAutomationEngine {
         })();
     """.trimIndent()
 
-    private fun loginAndSubmitJs(driverAutofillJs: String): String = """
-        (function() {
-          var fillResult = (function() { return $driverAutofillJs })();
-          function clickSubmit(doc, depth) {
-            if (!doc || depth > 2) return false;
-            var btn = doc.querySelector('#loginbutton, #Btn_Login, #LoginId, #btnLogin, #pc-login-btn, input[type="submit"], button[type="submit"]');
-            if (!btn) {
-              var list = doc.querySelectorAll('button, input[type="button"]');
-              for (var j = 0; j < list.length; j++) {
-                var txt = (list[j].innerText || list[j].value || '').toLowerCase();
-                if (txt.indexOf('login') !== -1 || txt.indexOf('log in') !== -1 || txt.indexOf('sign in') !== -1 || txt.indexOf('دخول') !== -1) {
-                  btn = list[j];
-                  break;
+    private fun loginAndSubmitJs(driverAutofillJs: String): String {
+        val autofillExpr = driverAutofillJs.trim().removeSuffix(";")
+        return """
+            (function() {
+              var fillResult = (function() { return $autofillExpr })();
+              function clickSubmit(doc, depth) {
+                if (!doc || depth > 2) return false;
+                var btn = doc.querySelector('#loginbutton, #Btn_Login, #LoginId, #btnLogin, #pc-login-btn, input[type="submit"], button[type="submit"]');
+                if (!btn) {
+                  var list = doc.querySelectorAll('button, input[type="button"]');
+                  for (var j = 0; j < list.length; j++) {
+                    var txt = (list[j].innerText || list[j].value || '').toLowerCase();
+                    if (txt.indexOf('login') !== -1 || txt.indexOf('log in') !== -1 || txt.indexOf('sign in') !== -1 || txt.indexOf('دخول') !== -1) {
+                      btn = list[j];
+                      break;
+                    }
+                  }
                 }
+                if (btn) { btn.click(); return true; }
+                var form = doc.querySelector('form');
+                if (form) { form.submit(); return true; }
+                var frames = doc.querySelectorAll('iframe, frame');
+                for (var i = 0; i < frames.length; i++) {
+                  try { if (clickSubmit(frames[i].contentDocument, depth + 1)) return true; } catch (e) {}
+                }
+                return false;
               }
-            }
-            if (btn) { btn.click(); return true; }
-            var form = doc.querySelector('form');
-            if (form) { form.submit(); return true; }
-            var frames = doc.querySelectorAll('iframe, frame');
-            for (var i = 0; i < frames.length; i++) {
-              try { if (clickSubmit(frames[i].contentDocument, depth + 1)) return true; } catch (e) {}
-            }
-            return false;
-          }
-          if (clickSubmit(document, 0)) return 'SUBMITTED';
-          return fillResult === 'OK' ? 'FILLED_NO_BTN' : 'NO_FORM';
-        })();
-    """.trimIndent()
+              if (clickSubmit(document, 0)) return 'SUBMITTED';
+              return fillResult === 'OK' ? 'FILLED_NO_BTN' : 'NO_FORM';
+            })();
+        """.trimIndent()
+    }
 
     private fun clickMenuItemJs(keywords: List<String>): String {
         val kwJson = JSONArray(keywords.map { it.lowercase(Locale.US) }).toString()
@@ -534,12 +688,14 @@ object RouterAutomationEngine {
         (function() {
           function tryClick(doc, depth) {
             if (!doc || depth > 2) return false;
+            var direct = doc.querySelector('#btnReboot, #Frm_Reboot, #btn_reboot');
+            if (direct) { direct.click(); return true; }
             var els = doc.querySelectorAll('button, input[type="button"], input[type="submit"], a');
             for (var i = 0; i < els.length; i++) {
               var el = els[i];
               var label = ((el.innerText || el.value || '') + ' ' + (el.id || '') + ' ' + (el.name || '')).toLowerCase();
               var isSafeReboot = (label.indexOf('reboot') !== -1 || label.indexOf('restart') !== -1 || label.indexOf('إعادة التشغيل') !== -1 || label.indexOf('إعادة تشغيل') !== -1);
-              var isDangerReset = (label.indexOf('factory') !== -1 || label.indexOf('restore') !== -1 || label.indexOf('default') !== -1 || label.indexOf('مصنع') !== -1);
+              var isDangerReset = (label.indexOf('factory') !== -1 || label.indexOf('restore') !== -1 || label.indexOf('default') !== -1 || label.indexOf('erase') !== -1 || label.indexOf('مصنع') !== -1);
               if (isSafeReboot && !isDangerReset) {
                 el.click();
                 return true;
@@ -554,6 +710,69 @@ object RouterAutomationEngine {
           return tryClick(document, 0) ? 'REBOOT_TRIGGERED' : 'NOT_FOUND';
         })();
     """.trimIndent()
+
+    private fun wifiUpdateJs(ssid: String, password: String, hidden: Boolean): String {
+        val ssidEsc = jsEsc(ssid)
+        val passEsc = jsEsc(password)
+        return """
+            (function() {
+              function setVal(el, val) {
+                try {
+                  var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                  if (setter) setter.call(el, val); else el.value = val;
+                } catch (e) { el.value = val; }
+                try {
+                  el.dispatchEvent(new Event('input', {bubbles:true}));
+                  el.dispatchEvent(new Event('change', {bubbles:true}));
+                } catch (e) {}
+              }
+              function isVisible(el) {
+                if (!el) return false;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0 && !el.disabled;
+              }
+              function collectDocs(doc, out, depth) {
+                if (!doc || depth > 2) return;
+                out.push(doc);
+                var frames = doc.querySelectorAll('iframe, frame');
+                for (var i = 0; i < frames.length; i++) {
+                  try { if (frames[i].contentDocument) collectDocs(frames[i].contentDocument, out, depth + 1); } catch (e) {}
+                }
+              }
+              var docs = [];
+              collectDocs(document, docs, 0);
+              for (var d = 0; d < docs.length; d++) {
+                var doc = docs[d];
+                var ssidEl = doc.querySelector('#wlSsid, #ESSID, #Frm_ESSID, input[id*="ssid" i], input[name*="ssid" i], input[id*="essid" i], input[name*="essid" i]');
+                var passEl = doc.querySelector('#wlWpaPsk, #PreSharedKey, #Frm_KeyPassphrase, input[id*="psk" i], input[name*="psk" i], input[id*="passphrase" i], input[name*="passphrase" i], input[id*="wpa" i][type="password"], input[id*="key" i][type="password"]');
+                var changed = false;
+                if (isVisible(ssidEl)) { setVal(ssidEl, '$ssidEsc'); changed = true; }
+                if ('$passEsc'.length >= 8 && isVisible(passEl)) { setVal(passEl, '$passEsc'); changed = true; }
+                if (!changed) continue;
+                var hideEl = doc.querySelector('#wlHide, #ESSIDHideEnable, input[type="checkbox"][id*="hide" i], input[type="checkbox"][name*="hide" i]');
+                if (hideEl && isVisible(hideEl)) {
+                  var want = ${if (hidden) "true" else "false"};
+                  if (hideEl.checked !== want) hideEl.click();
+                }
+                var saveBtn = doc.querySelector('#btnApplySubmit, #btnApply_ex, #btnApply, #Btn_Apply, input[type="submit"], button[type="submit"]');
+                if (!saveBtn) {
+                  var btns = doc.querySelectorAll('button, input[type="button"]');
+                  for (var s = 0; s < btns.length; s++) {
+                    var st = ((btns[s].innerText || btns[s].value || '') + ' ' + (btns[s].id || '')).toLowerCase();
+                    if ((st.indexOf('apply') !== -1 || st.indexOf('save') !== -1 || st.indexOf('submit') !== -1 || st.indexOf('حفظ') !== -1 || st.indexOf('تطبيق') !== -1) &&
+                        st.indexOf('cancel') === -1 && st.indexOf('reset') === -1) {
+                      saveBtn = btns[s];
+                      break;
+                    }
+                  }
+                }
+                if (saveBtn) { saveBtn.click(); return 'WIFI_UPDATED'; }
+                return 'NO_SAVE_BTN';
+              }
+              return 'NO_FIELDS';
+            })();
+        """.trimIndent()
+    }
 
     private fun macFilterActionJs(mac: String, block: Boolean): String {
         val macEsc = jsEsc(mac.lowercase(Locale.US))
@@ -593,7 +812,7 @@ object RouterAutomationEngine {
                 var bodyNorm = bodyLow.replace(/[:\-]/g, '');
 
                 if (!doBlock) {
-                  var rows = doc.querySelectorAll('tr');
+                  var rows = doc.querySelectorAll('tr, li');
                   for (var r = 0; r < rows.length; r++) {
                     var rt = (rows[r].innerText || '').toLowerCase().replace(/[:\-]/g, '');
                     if (rt.indexOf(targetPlain) !== -1) {
@@ -614,21 +833,23 @@ object RouterAutomationEngine {
                   return 'ALREADY_PRESENT';
                 }
 
-                var macInputs = doc.querySelectorAll('input[id*="mac" i], input[name*="mac" i], input[placeholder*=":" i]');
+                var macInputs = doc.querySelectorAll('#SourceMACAddress, #Frm_MacAddress, input[id*="mac" i], input[name*="mac" i], input[placeholder*=":" i]');
                 var visibleMacs = [];
                 for (var m = 0; m < macInputs.length; m++) {
                   var el = macInputs[m];
                   var rect = el.getBoundingClientRect();
-                  if (el.type === 'text' && rect.width > 0 && rect.height > 0) {
+                  if ((el.type === 'text' || !el.type) && rect.width > 0 && rect.height > 0 && !el.disabled) {
                     visibleMacs.push(el);
                   }
                 }
 
                 if (visibleMacs.length === 0) {
+                  var newBtn = doc.querySelector('#Newbutton, #btnAdd, #Btn_Add');
+                  if (newBtn) { newBtn.click(); return 'OPENED_NEW_FORM'; }
                   var newBtns = doc.querySelectorAll('button, input[type="button"], a');
                   for (var n = 0; n < newBtns.length; n++) {
                     var nt = ((newBtns[n].innerText || newBtns[n].value || '') + ' ' + (newBtns[n].id || '')).toLowerCase();
-                    if (nt.indexOf('new') !== -1 || nt.indexOf('add') !== -1 || nt.indexOf('إضافة') !== -1) {
+                    if (nt.indexOf('new') !== -1 || nt.indexOf('add') !== -1 || nt.indexOf('create') !== -1 || nt.indexOf('إضافة') !== -1) {
                       newBtns[n].click();
                       return 'OPENED_NEW_FORM';
                     }
@@ -636,12 +857,12 @@ object RouterAutomationEngine {
                   continue;
                 }
 
-                var enableChecks = doc.querySelectorAll('input[type="checkbox"][id*="enable" i], input[type="checkbox"][name*="enable" i]');
+                var enableChecks = doc.querySelectorAll('#EnableMacFilter, input[type="checkbox"][id*="enable" i], input[type="checkbox"][name*="enable" i]');
                 if (enableChecks.length > 0 && !enableChecks[0].checked) {
                   enableChecks[0].click();
                 }
 
-                var modeSelect = doc.querySelector('select[id*="mode" i], select[name*="mode" i], select[id*="policy" i]');
+                var modeSelect = doc.querySelector('#FilterMode, select[id*="mode" i], select[name*="mode" i], select[id*="policy" i]');
                 if (modeSelect) {
                   for (var o = 0; o < modeSelect.options.length; o++) {
                     var ot = (modeSelect.options[o].text || '').toLowerCase();
@@ -662,14 +883,19 @@ object RouterAutomationEngine {
                   setVal(visibleMacs[0], targetMac.toUpperCase());
                 }
 
-                var saveBtns = doc.querySelectorAll('button[type="submit"], input[type="submit"], button, input[type="button"]');
-                for (var s = 0; s < saveBtns.length; s++) {
-                  var st = ((saveBtns[s].innerText || saveBtns[s].value || '') + ' ' + (saveBtns[s].id || '')).toLowerCase();
-                  if (st.indexOf('apply') !== -1 || st.indexOf('save') !== -1 || st.indexOf('submit') !== -1 || st.indexOf('ok') !== -1 || st.indexOf('حفظ') !== -1 || st.indexOf('تطبيق') !== -1) {
-                    saveBtns[s].click();
-                    return 'BLOCK_SUBMITTED';
+                var saveBtn = doc.querySelector('#btnApply_ex, #btnApply, #Btn_Apply, button[type="submit"], input[type="submit"]');
+                if (!saveBtn) {
+                  var saveBtns = doc.querySelectorAll('button, input[type="button"]');
+                  for (var s = 0; s < saveBtns.length; s++) {
+                    var st = ((saveBtns[s].innerText || saveBtns[s].value || '') + ' ' + (saveBtns[s].id || '')).toLowerCase();
+                    if ((st.indexOf('apply') !== -1 || st.indexOf('save') !== -1 || st.indexOf('submit') !== -1 || st.indexOf('ok') !== -1 || st.indexOf('حفظ') !== -1 || st.indexOf('تطبيق') !== -1) &&
+                        st.indexOf('cancel') === -1 && st.indexOf('del') === -1) {
+                      saveBtn = saveBtns[s];
+                      break;
+                    }
                   }
                 }
+                if (saveBtn) { saveBtn.click(); return 'BLOCK_SUBMITTED'; }
                 return 'NO_SAVE_BTN';
               }
               return doBlock ? 'NO_CONTROLS' : 'NOT_FOUND';
@@ -681,11 +907,12 @@ object RouterAutomationEngine {
         (function() {
           var rows = [];
           var texts = [];
+          var macRe = /(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}/;
           function collect(doc, depth) {
             if (!doc || depth > 2) return;
             try {
               if (doc.body && doc.body.innerText) {
-                texts.push(doc.body.innerText.slice(0, 20000));
+                texts.push(doc.body.innerText.slice(0, 25000));
               }
               var trs = doc.querySelectorAll('tr');
               for (var i = 0; i < trs.length && rows.length < 300; i++) {
@@ -696,6 +923,15 @@ object RouterAutomationEngine {
                   if (t) parts.push(t);
                 }
                 if (parts.length > 0) rows.push(parts.join(' | '));
+              }
+              if (rows.length === 0) {
+                var cards = doc.querySelectorAll('li, div[class*="device" i], div[class*="client" i], div[class*="item" i]');
+                for (var k = 0; k < cards.length && rows.length < 150; k++) {
+                  var ct = (cards[k].innerText || '').trim().replace(/\s+/g, ' ');
+                  if (ct.length <= 180 && macRe.test(ct)) {
+                    rows.push(ct.replace(/\n/g, ' | '));
+                  }
+                }
               }
             } catch (e) {}
             var frames = doc.querySelectorAll('iframe, frame');
