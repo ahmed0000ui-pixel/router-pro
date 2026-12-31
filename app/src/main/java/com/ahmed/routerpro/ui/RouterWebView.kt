@@ -73,18 +73,19 @@ fun RouterWebViewScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val driver = remember(routerInfo.brand) { RouterDriverFactory.forBrand(routerInfo.brand) }
+    val base = routerInfo.baseUrl.trimEnd('/')
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var progress by remember { mutableIntStateOf(0) }
     var desktopMode by remember { mutableStateOf(false) }
-    var currentUrl by remember { mutableStateOf("http://${routerInfo.gatewayIp}/") }
+    var currentUrl by remember(base) { mutableStateOf("$base/") }
     var lastLoadedUrl by remember { mutableStateOf("") }
     var authAttempted by remember { mutableStateOf(false) }
 
-    LaunchedEffect(actionNonce, pendingAction, routerInfo.gatewayIp) {
+    LaunchedEffect(actionNonce, pendingAction, base) {
         val action = pendingAction ?: RouterAction.HOME
         val path = driver.actionPath(action)
-        val url = "http://${routerInfo.gatewayIp}$path"
+        val url = "$base$path"
         if (webViewRef != null && (url != lastLoadedUrl || actionNonce > 0)) {
             lastLoadedUrl = url
             currentUrl = url
@@ -94,7 +95,7 @@ fun RouterWebViewScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Surface(color = MaterialTheme.colorScheme.surface) {
+        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
             Column {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
@@ -109,12 +110,12 @@ fun RouterWebViewScreen(
                     IconButton(onClick = { webViewRef?.reload() }) {
                         Icon(Icons.Rounded.Refresh, "تحديث")
                     }
-                    IconButton(onClick = { webViewRef?.loadUrl("http://${routerInfo.gatewayIp}/") }) {
+                    IconButton(onClick = { webViewRef?.loadUrl("$base/") }) {
                         Icon(Icons.Rounded.Home, "الرئيسية")
                     }
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Text(
-                            currentUrl.removePrefix("http://"),
+                            currentUrl.removePrefix("http://").removePrefix("https://"),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -135,12 +136,12 @@ fun RouterWebViewScreen(
                         Icon(
                             Icons.Rounded.DesktopWindows,
                             "وضع الكمبيوتر",
-                            tint = if (desktopMode) AppColors.Emerald else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (desktopMode) AppColors.Cyan else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     IconButton(onClick = {
                         runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://${routerInfo.gatewayIp}/")))
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$base/")))
                         }
                     }) {
                         Icon(Icons.Rounded.OpenInBrowser, "فتح بالمتصفح")
@@ -173,22 +174,21 @@ fun RouterWebViewScreen(
                     )
                     AssistChip(
                         onClick = {
-                            val txt = "${pppoe.username} / ${pppoe.password}"
-                            clipboard.setText(AnnotatedString(txt))
+                            clipboard.setText(AnnotatedString("${pppoe.username} / ${pppoe.password}"))
                             Toast.makeText(context, "تم نسخ حساب PPPoE", Toast.LENGTH_SHORT).show()
                         },
                         label = { Text("نسخ PPPoE") }
                     )
                     AssistChip(
-                        onClick = { webViewRef?.loadUrl("http://${routerInfo.gatewayIp}${driver.actionPath(RouterAction.WIFI)}") },
+                        onClick = { webViewRef?.loadUrl("$base${driver.actionPath(RouterAction.WIFI)}") },
                         label = { Text("الواي فاي") }
                     )
                     AssistChip(
-                        onClick = { webViewRef?.loadUrl("http://${routerInfo.gatewayIp}${driver.actionPath(RouterAction.MAC_FILTER)}") },
+                        onClick = { webViewRef?.loadUrl("$base${driver.actionPath(RouterAction.MAC_FILTER)}") },
                         label = { Text("حظر المتصلين") }
                     )
                     AssistChip(
-                        onClick = { webViewRef?.loadUrl("http://${routerInfo.gatewayIp}${driver.actionPath(RouterAction.DSL_INFO)}") },
+                        onClick = { webViewRef?.loadUrl("$base${driver.actionPath(RouterAction.DSL_INFO)}") },
                         label = { Text("بيانات الخط") }
                     )
                 }
