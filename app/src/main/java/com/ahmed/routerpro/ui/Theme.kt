@@ -153,7 +153,10 @@ fun GlassCard(
         colors = if (glowColor != null) {
             listOf(glowColor.copy(alpha = 0.48f), MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
         } else {
-            listOf(Color.White.copy(alpha = 0.14f), MaterialTheme.colorScheme.outline.copy(alpha = 0.42f))
+            listOf(
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.42f)
+            )
         }
     )
     Surface(
@@ -293,23 +296,25 @@ fun QuotaRingGauge(
     progress: Float,
     centerTitle: String,
     centerSubtitle: String,
-    size: Dp = 74.dp
+    size: Dp = 74.dp,
+    ringColors: List<Color> = listOf(AppColors.Cyan, AppColors.Emerald, AppColors.Cyan)
 ) {
     val safeProgress = progress.coerceIn(0f, 1f)
+    val trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val safeColors = if (ringColors.size >= 2) ringColors else listOf(AppColors.Cyan, AppColors.Emerald, AppColors.Cyan)
+    val subtitleColor = safeColors.first()
     Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val stroke = 7.dp.toPx()
             drawArc(
-                color = Color.White.copy(alpha = 0.10f),
+                color = trackColor,
                 startAngle = 0f,
                 sweepAngle = 360f,
                 useCenter = false,
                 style = Stroke(width = stroke, cap = StrokeCap.Round)
             )
             drawArc(
-                brush = Brush.sweepGradient(
-                    colors = listOf(AppColors.Cyan, AppColors.Emerald, AppColors.Cyan)
-                ),
+                brush = Brush.sweepGradient(colors = safeColors),
                 startAngle = -90f,
                 sweepAngle = 360f * safeProgress,
                 useCenter = false,
@@ -326,7 +331,7 @@ fun QuotaRingGauge(
             Text(
                 text = centerSubtitle,
                 fontSize = 10.sp,
-                color = AppColors.Cyan,
+                color = subtitleColor,
                 fontWeight = FontWeight.SemiBold
             )
         }
