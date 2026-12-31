@@ -15,9 +15,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,9 +45,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -58,6 +63,10 @@ import androidx.compose.ui.unit.dp
 import com.ahmed.routerpro.model.PppoeBackup
 import com.ahmed.routerpro.model.QuotaConfig
 import com.ahmed.routerpro.model.RouterAction
+import com.ahmed.routerpro.model.RouterInfo
+import com.ahmed.routerpro.net.AutomationResult
+import com.ahmed.routerpro.net.RouterAutomationEngine
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 @Composable
@@ -72,10 +81,12 @@ fun ToolsAndAccountScreen(
     onSavePppoe: (PppoeBackup) -> Unit,
     onSaveQuota: (QuotaConfig) -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
-    onOpenRouterAction: (RouterAction) -> Unit
+    onOpenRouterAction: (RouterAction) -> Unit,
+    routerInfo: RouterInfo? = null
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
 
     var aUser by remember(adminUser) { mutableStateOf(adminUser) }
     var aPass by remember(adminPass) { mutableStateOf(adminPass) }
@@ -92,6 +103,13 @@ fun ToolsAndAccountScreen(
     var totalGb by remember(quota) { mutableStateOf(String.format(Locale.US, "%.0f", quota.totalGb)) }
     var usedGb by remember(quota) { mutableStateOf(String.format(Locale.US, "%.1f", quota.usedGb)) }
     var renewDay by remember(quota) { mutableStateOf(quota.renewalDay.toString()) }
+
+    var manualMac by remember { mutableStateOf("") }
+    var isMacBusy by remember { mutableStateOf(false) }
+    var macStatus by remember { mutableStateOf("") }
+
+    var isRebooting by remember { mutableStateOf(false) }
+    var rebootStatus by remember { mutableStateOf("") }
 
     var confirmReboot by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
@@ -120,7 +138,7 @@ fun ToolsAndAccountScreen(
 
         item {
             ModernCard {
-                Text("خزنة دخول الراوتر (للملء التلقائي)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                Text("خزنة دخول الراوتر (للملء والتحكم التلقائي)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(8.dp))
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     OutlinedTextField(
@@ -151,7 +169,7 @@ fun ToolsAndAccountScreen(
                 if (aPass.isBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "ملاحظة: كلمة مرور صفحة الراوتر مكتوبة على ظهر الراوتر — حفظها هنا يفعّل الملء التلقائي.",
+                        "ملاحظة: كلمة مرور صفحة الراوتر مكتوبة على ظهر الراوتر — حفظها هنا يفعّل الملء والتحكم التلقائي.",
                         style = MaterialTheme.typography.labelSmall,
                         color = AppColors.Amber
                     )
@@ -164,6 +182,113 @@ fun ToolsAndAccountScreen(
                     Icon(Icons.Rounded.Save, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("حفظ بيانات الدخول")
+                }
+            }
+        }
+
+        item {
+            ModernCard {
+                Text("حظر / فك حظر جهاز بالـ MAC مباشرة", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "أدخل عنوان MAC لأي جهاز لحظر اتصاله أو فك الحظر عنه من قائمة MAC Filter بالراوتر مباشرة.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    OutlinedTextField(
+                        value = manualMac,
+                        onValueChange = { manualMac = it },
+                        label = { Text("MAC (مثال: AA:BB:CC:DD:EE:FF)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val info = routerInfo
+                            if (info == null) {
+                                Toast.makeText(context, "افتح فلتر MAC يدوياً — اربط routerInfo للتنفيذ المباشر", Toast.LENGTH_LONG).show()
+                                onOpenRouterAction(RouterAction.MAC_FILTER)
+                                return@Button
+                            }
+                            scope.launch {
+                                isMacBusy = true
+                                macStatus = "جاري إرسال أمر الحظر للراوتر..."
+                                val res = RouterAutomationEngine.setMacBlock(
+                                    context, info, aUser.trim().ifBlank { adminUser }, aPass.ifBlank { adminPass }, manualMac, block = true
+                                )
+                                when (res) {
+                                    is AutomationResult.Success -> {
+                                        macStatus = res.message
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                    }
+                                    is AutomationResult.NeedsManualAction -> {
+                                        macStatus = res.message
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                        onOpenRouterAction(res.action)
+                                    }
+                                    is AutomationResult.NeedsAuth -> macStatus = res.message
+                                    is AutomationResult.Failed -> macStatus = res.message
+                                }
+                                isMacBusy = false
+                            }
+                        },
+                        enabled = !isMacBusy && manualMac.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = AppColors.Rose),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (isMacBusy) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                        } else {
+                            Icon(Icons.Rounded.Block, null, Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(5.dp))
+                        Text("حظر فعلي")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val info = routerInfo
+                            if (info == null) {
+                                onOpenRouterAction(RouterAction.MAC_FILTER)
+                                return@OutlinedButton
+                            }
+                            scope.launch {
+                                isMacBusy = true
+                                macStatus = "جاري إرسال أمر فك الحظر..."
+                                val res = RouterAutomationEngine.setMacBlock(
+                                    context, info, aUser.trim().ifBlank { adminUser }, aPass.ifBlank { adminPass }, manualMac, block = false
+                                )
+                                when (res) {
+                                    is AutomationResult.Success -> {
+                                        macStatus = res.message
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                    }
+                                    is AutomationResult.NeedsManualAction -> {
+                                        macStatus = res.message
+                                        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                        onOpenRouterAction(res.action)
+                                    }
+                                    is AutomationResult.NeedsAuth -> macStatus = res.message
+                                    is AutomationResult.Failed -> macStatus = res.message
+                                }
+                                isMacBusy = false
+                            }
+                        },
+                        enabled = !isMacBusy && manualMac.isNotBlank(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.LockOpen, null, Modifier.size(16.dp), tint = AppColors.Emerald)
+                        Spacer(Modifier.width(5.dp))
+                        Text("فك الحظر")
+                    }
+                }
+                if (macStatus.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(macStatus, style = MaterialTheme.typography.labelSmall, color = AppColors.Cyan)
                 }
             }
         }
@@ -293,10 +418,14 @@ fun ToolsAndAccountScreen(
                 Text("الصيانة السريعة", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { confirmReboot = true }, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.RestartAlt, null, Modifier.size(18.dp))
+                    OutlinedButton(onClick = { confirmReboot = true }, enabled = !isRebooting, modifier = Modifier.weight(1f)) {
+                        if (isRebooting) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.RestartAlt, null, Modifier.size(18.dp))
+                        }
                         Spacer(Modifier.width(4.dp))
-                        Text("إعادة تشغيل")
+                        Text(if (isRebooting) "جاري التنفيذ..." else "إعادة تشغيل")
                     }
                     Button(
                         onClick = { confirmReset = true },
@@ -307,6 +436,16 @@ fun ToolsAndAccountScreen(
                         Spacer(Modifier.width(4.dp))
                         Text("ضبط المصنع")
                     }
+                }
+                if (rebootStatus.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(rebootStatus, style = MaterialTheme.typography.labelSmall, color = AppColors.Cyan)
+                }
+                TextButton(
+                    onClick = { onOpenRouterAction(RouterAction.REBOOT) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("أو افتح صفحة إعادة التشغيل يدوياً")
                 }
             }
         }
@@ -332,12 +471,48 @@ fun ToolsAndAccountScreen(
         AlertDialog(
             onDismissRequest = { confirmReboot = false },
             title = { Text("إعادة تشغيل الراوتر") },
-            text = { Text("سنفتح لك صفحة إعادة التشغيل داخل الراوتر للتأكيد بضغطة واحدة.") },
+            text = {
+                Text(
+                    if (routerInfo != null) "سيتم إرسال أمر إعادة التشغيل للراوتر مباشرة. هينقطع الإنترنت دقيقة تقريباً ويرجع تلقائياً."
+                    else "سنفتح لك صفحة إعادة التشغيل داخل الراوتر للتأكيد بضغطة واحدة."
+                )
+            },
             confirmButton = {
                 Button(onClick = {
                     confirmReboot = false
-                    onOpenRouterAction(RouterAction.REBOOT)
-                }) { Text("متابعة") }
+                    val info = routerInfo
+                    if (info == null) {
+                        onOpenRouterAction(RouterAction.REBOOT)
+                        return@Button
+                    }
+                    scope.launch {
+                        isRebooting = true
+                        rebootStatus = "جاري إرسال أمر إعادة التشغيل للراوتر..."
+                        val res = RouterAutomationEngine.rebootRouter(
+                            context, info, aUser.trim().ifBlank { adminUser }, aPass.ifBlank { adminPass }
+                        )
+                        when (res) {
+                            is AutomationResult.Success -> {
+                                rebootStatus = res.message
+                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                            }
+                            is AutomationResult.NeedsManualAction -> {
+                                rebootStatus = res.message
+                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                onOpenRouterAction(res.action)
+                            }
+                            is AutomationResult.NeedsAuth -> {
+                                rebootStatus = res.message
+                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                            }
+                            is AutomationResult.Failed -> {
+                                rebootStatus = res.message
+                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        isRebooting = false
+                    }
+                }) { Text(if (routerInfo != null) "إعادة تشغيل الآن" else "متابعة") }
             },
             dismissButton = { TextButton(onClick = { confirmReboot = false }) { Text("إلغاء") } }
         )
