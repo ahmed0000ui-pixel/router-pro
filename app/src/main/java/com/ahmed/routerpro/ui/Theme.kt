@@ -1,14 +1,18 @@
 package com.ahmed.routerpro.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,46 +29,56 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 object AppColors {
-    val Emerald = Color(0xFF00C896)
-    val EmeraldDark = Color(0xFF008B6A)
-    val Cyan = Color(0xFF38BDF8)
+    val Obsidian = Color(0xFF080D18)
+    val GlassSurface = Color(0xFF10192B)
+    val Emerald = Color(0xFF10B981)
+    val EmeraldDark = Color(0xFF059669)
+    val Cyan = Color(0xFF22D3EE)
     val Amber = Color(0xFFF59E0B)
     val Rose = Color(0xFFF43F5E)
     val Indigo = Color(0xFF818CF8)
+    val WhatsApp = Color(0xFF25D366)
+    val GlassBorder = Color(0xFF2A3D5E)
 }
 
 private val DarkScheme = darkColorScheme(
-    primary = AppColors.Emerald,
-    onPrimary = Color(0xFF04221A),
-    secondary = AppColors.Cyan,
-    background = Color(0xFF0B1220),
-    surface = Color(0xFF131D31),
-    surfaceVariant = Color(0xFF1C2942),
-    onBackground = Color(0xFFF1F5F9),
+    primary = AppColors.Cyan,
+    onPrimary = Color(0xFF05131E),
+    secondary = AppColors.Emerald,
+    background = AppColors.Obsidian,
+    surface = AppColors.GlassSurface,
+    surfaceVariant = Color(0xFF162238),
+    onBackground = Color(0xFFF8FAFC),
     onSurface = Color(0xFFF1F5F9),
     onSurfaceVariant = Color(0xFF94A3B8),
-    outline = Color(0xFF263552),
+    outline = AppColors.GlassBorder,
     error = AppColors.Rose
 )
 
 private val LightScheme = lightColorScheme(
-    primary = AppColors.EmeraldDark,
+    primary = Color(0xFF0284C7),
     onPrimary = Color.White,
-    secondary = Color(0xFF0284C7),
-    background = Color(0xFFF2F6FA),
+    secondary = AppColors.EmeraldDark,
+    background = Color(0xFFEEF4F9),
     surface = Color.White,
-    surfaceVariant = Color(0xFFE7EFF7),
+    surfaceVariant = Color(0xFFE2ECF5),
     onBackground = Color(0xFF0F172A),
     onSurface = Color(0xFF0F172A),
     onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFD5E1ED),
+    outline = Color(0xFFCBD5E1),
     error = Color(0xFFE11D48)
 )
 
@@ -77,23 +91,86 @@ fun RouterProTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-fun ModernCard(
+fun AmbientGlassBackground(
+    darkTheme: Boolean = true,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                if (darkTheme) {
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0xFF070C17), Color(0xFF0A1424), Color(0xFF070B14))
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0xFFF2F7FC), Color(0xFFE8F1F8))
+                    )
+                }
+            )
+    ) {
+        if (darkTheme) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(AppColors.Emerald.copy(alpha = 0.14f), Color.Transparent),
+                        center = Offset(size.width * 0.85f, size.height * 0.08f),
+                        radius = size.width * 0.72f
+                    ),
+                    radius = size.width * 0.72f,
+                    center = Offset(size.width * 0.85f, size.height * 0.08f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(AppColors.Cyan.copy(alpha = 0.11f), Color.Transparent),
+                        center = Offset(size.width * 0.12f, size.height * 0.36f),
+                        radius = size.width * 0.68f
+                    ),
+                    radius = size.width * 0.68f,
+                    center = Offset(size.width * 0.12f, size.height * 0.36f)
+                )
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+fun GlassCard(
     modifier: Modifier = Modifier,
+    cornerRadius: Dp = 22.dp,
+    glowColor: Color? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(cornerRadius)
+    val borderBrush = Brush.linearGradient(
+        colors = if (glowColor != null) {
+            listOf(glowColor.copy(alpha = 0.48f), MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+        } else {
+            listOf(Color.White.copy(alpha = 0.14f), MaterialTheme.colorScheme.outline.copy(alpha = 0.42f))
+        }
+    )
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clip(shape).clickable(onClick = onClick) else Modifier),
         shape = shape,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
-        tonalElevation = 1.dp
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+        border = BorderStroke(1.dp, borderBrush)
     ) {
         Column(modifier = Modifier.padding(16.dp), content = content)
     }
+}
+
+@Composable
+fun ModernCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    GlassCard(modifier = modifier, onClick = onClick, content = content)
 }
 
 @Composable
@@ -124,40 +201,51 @@ fun ActionShortcutTile(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
     Surface(
         modifier = modifier
             .clip(shape)
             .clickable(onClick = onClick),
         shape = shape,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+        border = BorderStroke(
+            1.dp,
+            Brush.linearGradient(
+                listOf(accent.copy(alpha = 0.36f), MaterialTheme.colorScheme.outline.copy(alpha = 0.42f))
+            )
+        )
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accent.copy(alpha = 0.14f)),
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accent.copy(alpha = 0.16f))
+                    .border(1.dp, accent.copy(alpha = 0.32f), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
             }
             Spacer(Modifier.width(10.dp))
-            Column(verticalArrangement = Arrangement.Center) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -173,6 +261,7 @@ fun StatusPill(text: String, color: Color) {
         modifier = Modifier
             .clip(CircleShape)
             .background(color.copy(alpha = 0.16f))
+            .border(1.dp, color.copy(alpha = 0.38f), CircleShape)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -183,6 +272,56 @@ fun StatusPill(text: String, color: Color) {
                 .background(color)
         )
         Spacer(Modifier.width(6.dp))
-        Text(text, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = color)
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = color
+        )
+    }
+}
+
+@Composable
+fun QuotaRingGauge(
+    progress: Float,
+    centerTitle: String,
+    centerSubtitle: String,
+    size: Dp = 74.dp
+) {
+    val safeProgress = progress.coerceIn(0f, 1f)
+    Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val stroke = 7.dp.toPx()
+            drawArc(
+                color = Color.White.copy(alpha = 0.10f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+            drawArc(
+                brush = Brush.sweepGradient(
+                    colors = listOf(AppColors.Cyan, AppColors.Emerald, AppColors.Cyan)
+                ),
+                startAngle = -90f,
+                sweepAngle = 360f * safeProgress,
+                useCenter = false,
+                style = Stroke(width = stroke, cap = StrokeCap.Round)
+            )
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = centerTitle,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = centerSubtitle,
+                fontSize = 10.sp,
+                color = AppColors.Cyan,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }
