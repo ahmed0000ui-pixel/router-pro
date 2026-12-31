@@ -127,7 +127,7 @@ private fun RouterProApp() {
     var showQuotaSync by remember { mutableStateOf(false) }
 
     var activeTab by remember { mutableStateOf(AppTab.HOME) }
-    var networkSubTab by remember { mutableIntStateOf(0) }
+    var networkSubTab by remember { mutableIntStateOf(0) } // 0: الأجهزة, 1: الواي فاي, 2: قائمة الحظر
     var diagSubTab by remember { mutableIntStateOf(0) }
 
     var routerInfo by remember { mutableStateOf(RouterInfo()) }
@@ -209,11 +209,42 @@ private fun RouterProApp() {
         }
     }
 
-    fun openRouterAction(action: RouterAction) {
+    // تُستخدم فقط عند ضغط المستخدم صراحةً على "فتح صفحة الراوتر يدوياً"
+    fun openRouterWebManually(action: RouterAction) {
         AdManager.maybeShowInterstitial(context) {
             pendingAction = action
             actionNonce++
             activeTab = AppTab.WEB
+        }
+    }
+
+    // توجيه أزرار الشاشة الرئيسية إلى شاشات التطبيق الأصلية بدلاً من صفحة الراوتر
+    fun handleHomeRouterAction(action: RouterAction) {
+        when (action) {
+            RouterAction.DEVICES -> {
+                networkSubTab = 0
+                activeTab = AppTab.NETWORK
+            }
+            RouterAction.WIFI, RouterAction.SPEED_LIMIT -> {
+                networkSubTab = 1
+                activeTab = AppTab.NETWORK
+            }
+            RouterAction.MAC_FILTER -> {
+                networkSubTab = 2
+                activeTab = AppTab.NETWORK
+            }
+            RouterAction.DSL_INFO -> {
+                diagSubTab = 0
+                activeTab = AppTab.DIAG
+            }
+            RouterAction.DNS -> {
+                diagSubTab = 2
+                activeTab = AppTab.DIAG
+            }
+            RouterAction.REBOOT, RouterAction.FACTORY_RESET, RouterAction.WAN_PPPOE -> {
+                activeTab = AppTab.TOOLS
+            }
+            RouterAction.HOME -> openRouterWebManually(RouterAction.HOME)
         }
     }
 
@@ -386,7 +417,7 @@ private fun RouterProApp() {
                                     onOpenPing = { diagSubTab = 1; activeTab = AppTab.DIAG },
                                     onOpenDns = { diagSubTab = 2; activeTab = AppTab.DIAG },
                                     onOpenVault = { activeTab = AppTab.TOOLS },
-                                    onOpenRouterAction = { openRouterAction(it) }
+                                    onOpenRouterAction = { handleHomeRouterAction(it) }
                                 )
 
                                 AppTab.NETWORK -> DevicesAndWifiScreen(
@@ -409,7 +440,7 @@ private fun RouterProApp() {
                                         store.saveWifiConfig(it)
                                         wifiConfig = it
                                     },
-                                    onOpenRouterAction = { openRouterAction(it) },
+                                    onOpenRouterAction = { openRouterWebManually(it) },
                                     routerInfo = routerInfo,
                                     adminUser = adminUser,
                                     adminPass = adminPass
@@ -426,7 +457,7 @@ private fun RouterProApp() {
                                     pingResults = pingResults,
                                     isPinging = isPinging,
                                     onRunPingTest = { runPingSuite() },
-                                    onOpenRouterAction = { openRouterAction(it) },
+                                    onOpenRouterAction = { openRouterWebManually(it) },
                                     routerInfo = routerInfo,
                                     adminUser = adminUser,
                                     adminPass = adminPass
@@ -467,7 +498,7 @@ private fun RouterProApp() {
                                         store.setDarkMode(it)
                                         darkMode = it
                                     },
-                                    onOpenRouterAction = { openRouterAction(it) },
+                                    onOpenRouterAction = { openRouterWebManually(it) },
                                     routerInfo = routerInfo
                                 )
                             }
