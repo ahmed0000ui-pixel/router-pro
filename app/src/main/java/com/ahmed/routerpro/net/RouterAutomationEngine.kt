@@ -196,129 +196,235 @@ object BlockedDevicesStore {
 
 object RouterAutomationEngine {
 
+    private data class MenuStep(
+        val keywords: List<String>,
+        val exclude: List<String> = emptyList()
+    )
+
+    private data class MenuChain(
+        val tag: String,
+        val steps: List<MenuStep>
+    )
+
     private const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
     private val ipv4Regex = Regex("""\b(?:10|172|192)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b""")
     private val macRegex = Regex("""\b(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b""")
 
-    private val macFilterPageKeywords = listOf(
-        "access control", "wlan access", "wi-fi mac filtering", "mac filtering",
-        "mac filter", "macfilter", "black list", "blacklist", "white list",
-        "whitelist", "filter criteria", "rule configuration", "disallow specific",
-        "enable wlan mac filter", "فلتر", "حظر"
+    private val macFilterStrongKeywords = listOf(
+        "access control - mode", "access control - rule", "black list", "blacklist",
+        "white list", "whitelist", "disallow specific", "enable wlan mac filter",
+        "wi-fi mac filtering", "wlan mac filter", "mac filtering", "wlan access rules",
+        "filter criteria", "source mac", "mac filter list"
     )
 
-    private val macFilterMenuChains: List<List<List<String>>> = listOf(
-        // ZTE ZXHN H188A / H168N / H288A / F670L
-        listOf(
-            listOf("local network"),
-            listOf("wlan"),
-            listOf("wlan advanced", "advanced"),
-            listOf("access control", "mac filter")
+    private val macFilterPageKeywords = listOf(
+        "access control - mode", "access control - rule", "access control",
+        "wlan access", "wi-fi mac filtering", "mac filtering", "mac filter",
+        "macfilter", "black list", "blacklist", "white list", "whitelist",
+        "filter criteria", "rule configuration", "mode configuration",
+        "disallow specific", "enable wlan mac filter", "فلتر", "حظر"
+    )
+
+    private val macFilterMenuChains: List<MenuChain> = listOf(
+        // ZTE H188A / H168N / H288A / F670L — المسار الكامل عبر الشريط العلوي
+        MenuChain(
+            tag = "ZTE",
+            steps = listOf(
+                MenuStep(listOf("local network")),
+                MenuStep(
+                    keywords = listOf("wlan", "wi-fi", "wifi"),
+                    exclude = listOf("wlan devices", "wlan status", "wlan setting", "wlan client", "usb")
+                ),
+                MenuStep(
+                    keywords = listOf("access control", "wlan mac filter", "mac filter", "mac filtering", "wlan advanced", "advanced"),
+                    exclude = listOf("wlan devices", "lan devices")
+                ),
+                MenuStep(
+                    keywords = listOf("access control", "mac filter", "wlan mac filter", "mac filtering", "rule configuration"),
+                    exclude = listOf("wlan devices")
+                )
+            )
+        ),
+        // ZTE H188A — اختصار WLAN Setting من الصفحة الرئيسية مباشرة
+        MenuChain(
+            tag = "ZTE",
+            steps = listOf(
+                MenuStep(listOf("wlan setting")),
+                MenuStep(
+                    keywords = listOf("access control", "wlan mac filter", "mac filter", "wlan advanced", "advanced"),
+                    exclude = listOf("wlan devices")
+                ),
+                MenuStep(
+                    keywords = listOf("access control", "mac filter", "rule configuration"),
+                    exclude = listOf("wlan devices")
+                )
+            )
+        ),
+        // ZTE — مسار بديل داخل WLAN Basic أو Security
+        MenuChain(
+            tag = "ZTE",
+            steps = listOf(
+                MenuStep(listOf("local network")),
+                MenuStep(
+                    keywords = listOf("wlan"),
+                    exclude = listOf("wlan devices", "wlan status", "wlan setting")
+                ),
+                MenuStep(listOf("wlan basic", "basic", "security")),
+                MenuStep(listOf("access control", "mac filter", "mac filtering"))
+            )
         ),
         // Huawei DG8045 / HG630 V2 / HG633 / HG658 V2
-        listOf(
-            listOf("home network"),
-            listOf("wlan access", "wlan access rules", "mac filter")
+        MenuChain(
+            tag = "HUAWEI",
+            steps = listOf(
+                MenuStep(listOf("home network")),
+                MenuStep(listOf("wlan access", "wlan access rules", "mac filter", "mac filtering"))
+            )
         ),
         // Huawei DN8245V-56
-        listOf(
-            listOf("advanced"),
-            listOf("security"),
-            listOf("wi-fi mac filtering", "wlan mac filter", "mac filtering", "mac filter")
+        MenuChain(
+            tag = "HUAWEI",
+            steps = listOf(
+                MenuStep(listOf("advanced")),
+                MenuStep(listOf("security")),
+                MenuStep(listOf("wi-fi mac filtering", "wlan mac filter", "mac filtering", "mac filter"))
+            )
         ),
         // TP-Link VN020-F3 / TD-W9970 / Archer
-        listOf(
-            listOf("advanced"),
-            listOf("wireless", "security"),
-            listOf("mac filtering", "access control", "wireless mac filtering")
+        MenuChain(
+            tag = "TP",
+            steps = listOf(
+                MenuStep(listOf("advanced")),
+                MenuStep(listOf("wireless", "security")),
+                MenuStep(listOf("mac filtering", "access control", "wireless mac filtering"))
+            )
         ),
-        // ZTE Older / General fallback
-        listOf(
-            listOf("internet", "network", "security"),
-            listOf("security", "filter criteria", "wlan"),
-            listOf("mac filter", "access control", "blacklist", "filter")
+        // عام لأي موديل تاني
+        MenuChain(
+            tag = "ALL",
+            steps = listOf(
+                MenuStep(listOf("security", "wireless", "network")),
+                MenuStep(listOf("filter criteria", "mac filter", "mac filtering", "access control", "blacklist"))
+            )
         )
     )
 
-    private val wifiMenuChains: List<List<List<String>>> = listOf(
-        // ZTE H188A / H168N
-        listOf(
-            listOf("local network"),
-            listOf("wlan"),
-            listOf("wlan basic", "wlan ssid", "ssid configuration", "basic")
+    private val wifiMenuChains: List<MenuChain> = listOf(
+        MenuChain(
+            tag = "ZTE",
+            steps = listOf(
+                MenuStep(listOf("local network")),
+                MenuStep(
+                    keywords = listOf("wlan"),
+                    exclude = listOf("wlan devices", "wlan status", "wlan setting")
+                ),
+                MenuStep(listOf("wlan basic", "wlan ssid", "ssid configuration", "basic"))
+            )
         ),
-        // Huawei DG8045 / HG630 / HG633
-        listOf(
-            listOf("home network"),
-            listOf("wlan settings", "wi-fi settings", "wlan")
+        MenuChain(
+            tag = "ZTE",
+            steps = listOf(
+                MenuStep(listOf("wlan setting")),
+                MenuStep(listOf("wlan basic", "wlan ssid", "ssid configuration", "basic"))
+            )
         ),
-        // Huawei DN8245V-56 / TP-Link
-        listOf(
-            listOf("advanced", "wireless"),
-            listOf("wlan", "basic settings", "wireless settings", "wlan basic")
+        MenuChain(
+            tag = "HUAWEI",
+            steps = listOf(
+                MenuStep(listOf("home network")),
+                MenuStep(listOf("wlan settings", "wi-fi settings", "wlan"))
+            )
         ),
-        listOf(
-            listOf("network", "wi-fi", "wifi"),
-            listOf("wlan", "wireless", "ssid")
+        MenuChain(
+            tag = "TP",
+            steps = listOf(
+                MenuStep(listOf("advanced", "wireless")),
+                MenuStep(listOf("wlan", "basic settings", "wireless settings", "wlan basic"))
+            )
+        ),
+        MenuChain(
+            tag = "ALL",
+            steps = listOf(
+                MenuStep(listOf("network", "wi-fi", "wifi")),
+                MenuStep(listOf("wlan", "wireless", "ssid"))
+            )
         )
     )
 
-    private val rebootMenuChains: List<List<List<String>>> = listOf(
-        // ZTE H188A / H168N
-        listOf(
-            listOf("management & diagnosis", "management", "administration"),
-            listOf("system management"),
-            listOf("device management", "reboot", "restart")
+    private val rebootMenuChains: List<MenuChain> = listOf(
+        MenuChain(
+            tag = "ZTE",
+            steps = listOf(
+                MenuStep(listOf("management & diagnosis", "management", "administration")),
+                MenuStep(listOf("system management")),
+                MenuStep(listOf("device management", "reboot", "restart"))
+            )
         ),
-        // Huawei DG8045 / HG630 / HG633
-        listOf(
-            listOf("maintain", "maintenance"),
-            listOf("device management", "system", "reboot")
+        MenuChain(
+            tag = "HUAWEI",
+            steps = listOf(
+                MenuStep(listOf("maintain", "maintenance")),
+                MenuStep(listOf("device management", "system", "reboot"))
+            )
         ),
-        // TP-Link / DN8245V / General
-        listOf(
-            listOf("advanced", "system tools", "system"),
-            listOf("system tools", "maintenance", "management"),
-            listOf("reboot", "restart", "إعادة التشغيل")
+        MenuChain(
+            tag = "ALL",
+            steps = listOf(
+                MenuStep(listOf("advanced", "system tools", "system")),
+                MenuStep(listOf("system tools", "maintenance", "management")),
+                MenuStep(listOf("reboot", "restart", "إعادة التشغيل"))
+            )
         )
     )
 
-    private val dslMenuChains: List<List<List<String>>> = listOf(
-        // ZTE H188A / H168N
-        listOf(
-            listOf("internet", "management & diagnosis"),
-            listOf("status", "wan", "dsl"),
-            listOf("dsl", "xdsl", "vdsl", "line status")
+    private val dslMenuChains: List<MenuChain> = listOf(
+        MenuChain(
+            tag = "ZTE",
+            steps = listOf(
+                MenuStep(listOf("internet", "management & diagnosis")),
+                MenuStep(listOf("status", "dsl", "wan")),
+                MenuStep(listOf("dsl", "xdsl", "vdsl", "line status"))
+            )
         ),
-        // Huawei DG8045 / HG630 / HG633
-        listOf(
-            listOf("internet", "maintain", "status"),
-            listOf("dsl information", "line information", "xdsl", "dsl")
+        MenuChain(
+            tag = "HUAWEI",
+            steps = listOf(
+                MenuStep(listOf("internet", "maintain", "status")),
+                MenuStep(listOf("dsl information", "line information", "xdsl", "dsl"))
+            )
         ),
-        // TP-Link / General
-        listOf(
-            listOf("status", "advanced"),
-            listOf("dsl", "wan", "internet status")
+        MenuChain(
+            tag = "ALL",
+            steps = listOf(
+                MenuStep(listOf("status", "advanced")),
+                MenuStep(listOf("dsl", "wan", "internet status"))
+            )
         )
     )
 
-    private val devicesMenuChains: List<List<List<String>>> = listOf(
-        // ZTE H188A / H168N Home Topology (already has Device List!)
-        listOf(
-            listOf("home", "topology"),
-            listOf("wlan devices", "device list")
+    private val devicesMenuChains: List<MenuChain> = listOf(
+        MenuChain(
+            tag = "ZTE",
+            steps = listOf(
+                MenuStep(listOf("home", "topology")),
+                MenuStep(listOf("wlan devices", "device list"))
+            )
         ),
-        // Huawei DG8045 / HG630 / HG633
-        listOf(
-            listOf("home network"),
-            listOf("lan devices", "wlan devices", "connected devices", "device list")
+        MenuChain(
+            tag = "HUAWEI",
+            steps = listOf(
+                MenuStep(listOf("home network")),
+                MenuStep(listOf("lan devices", "wlan devices", "connected devices", "device list"))
+            )
         ),
-        // ZTE / Huawei / TP-Link fallback
-        listOf(
-            listOf("local network", "status", "advanced", "network"),
-            listOf("connected devices", "dhcp clients", "associated devices", "userdevinfo", "wireless stations", "hosts", "clients", "devices")
+        MenuChain(
+            tag = "ALL",
+            steps = listOf(
+                MenuStep(listOf("local network", "status", "advanced", "network")),
+                MenuStep(listOf("connected devices", "dhcp clients", "associated devices", "userdevinfo", "wireless stations", "hosts", "clients", "devices"))
+            )
         )
     )
 
@@ -339,7 +445,8 @@ object RouterAutomationEngine {
         routerInfo = routerInfo,
         adminUser = adminUser,
         adminPass = adminPass,
-        autoAcceptConfirm = true
+        autoAcceptConfirm = true,
+        timeoutMs = 50_000L
     ) { session, baseUrl ->
         val authErr = ensureLoggedIn<Unit>(session, routerInfo, baseUrl, adminUser, adminPass)
         if (authErr != null) return@withSession authErr
@@ -349,7 +456,7 @@ object RouterAutomationEngine {
             routerInfo = routerInfo,
             baseUrl = baseUrl,
             action = RouterAction.REBOOT,
-            targetKeywords = listOf("reboot", "restart", "إعادة التشغيل", "إعادة تشغيل"),
+            strongKeywords = listOf("reboot", "restart", "إعادة التشغيل", "إعادة تشغيل"),
             menuChains = rebootMenuChains
         )
 
@@ -362,7 +469,7 @@ object RouterAutomationEngine {
             else -> AutomationResult.NeedsManualAction(
                 RouterAction.REBOOT,
                 "لم نعثر على زر إعادة التشغيل داخل هذا الموديل.",
-                debugInfo = session.buildDebug("إعادة التشغيل ($res)", routerInfo.brand.name)
+                debugInfo = session.bestOrCurrentDebug("إعادة التشغيل ($res)", routerInfo.brand.name)
             )
         }
     }
@@ -385,7 +492,7 @@ object RouterAutomationEngine {
             adminUser = adminUser,
             adminPass = adminPass,
             autoAcceptConfirm = true,
-            timeoutMs = 48_000L
+            timeoutMs = 58_000L
         ) { session, baseUrl ->
             val authErr = ensureLoggedIn<Unit>(session, routerInfo, baseUrl, adminUser, adminPass)
             if (authErr != null) return@withSession authErr
@@ -395,13 +502,11 @@ object RouterAutomationEngine {
                 routerInfo = routerInfo,
                 baseUrl = baseUrl,
                 action = RouterAction.MAC_FILTER,
-                targetKeywords = macFilterPageKeywords,
+                strongKeywords = macFilterStrongKeywords,
                 menuChains = macFilterMenuChains
             )
 
-            // لو القسم مطوي (Accordion زي ZTE H188A) افتحه الأول
-            decodeJsString(session.eval(expandMacSectionJs()))
-            delay(650)
+            expandAllMacSections(session)
 
             val labelName = deviceName.trim()
                 .replace(Regex("[^A-Za-z0-9_\\- ]"), "")
@@ -409,11 +514,14 @@ object RouterAutomationEngine {
                 .ifBlank { "Block_${mac.takeLast(5).replace(":", "")}" }
 
             var status = ""
-            for (step in 0 until 4) {
+            for (step in 0 until 5) {
                 status = decodeJsString(session.eval(macFilterActionJs(mac, block, labelName)))
                 when (status) {
-                    "MODE_APPLIED" -> delay(1400)
-                    "OPENED_NEW_FORM" -> delay(1200)
+                    "MODE_APPLIED" -> {
+                        delay(1300)
+                        expandAllMacSections(session)
+                    }
+                    "OPENED_NEW_FORM" -> delay(1100)
                     else -> break
                 }
             }
@@ -434,12 +542,12 @@ object RouterAutomationEngine {
                 "NOT_FOUND" -> AutomationResult.NeedsManualAction(
                     RouterAction.MAC_FILTER,
                     "لم نعثر على العنوان ($mac) داخل جدول الحظر بالراوتر.",
-                    debugInfo = session.buildDebug("فك الحظر (غير موجود بالجدول)", routerInfo.brand.name)
+                    debugInfo = session.bestOrCurrentDebug("فك الحظر (غير موجود بالجدول)", routerInfo.brand.name)
                 )
                 else -> AutomationResult.NeedsManualAction(
                     RouterAction.MAC_FILTER,
                     "واجهة فلتر MAC في هذا الموديل لم تطابق الأزرار التلقائية ($status).",
-                    debugInfo = session.buildDebug(
+                    debugInfo = session.bestOrCurrentDebug(
                         if (block) "حظر MAC ($status)" else "فك حظر MAC ($status)",
                         routerInfo.brand.name
                     )
@@ -458,7 +566,7 @@ object RouterAutomationEngine {
         routerInfo = routerInfo,
         adminUser = adminUser,
         adminPass = adminPass,
-        timeoutMs = 45_000L
+        timeoutMs = 55_000L
     ) { session, baseUrl ->
         val authErr = ensureLoggedIn<List<String>>(session, routerInfo, baseUrl, adminUser, adminPass)
         if (authErr != null) return@withSession authErr
@@ -468,12 +576,11 @@ object RouterAutomationEngine {
             routerInfo = routerInfo,
             baseUrl = baseUrl,
             action = RouterAction.MAC_FILTER,
-            targetKeywords = macFilterPageKeywords,
+            strongKeywords = macFilterStrongKeywords,
             menuChains = macFilterMenuChains
         )
 
-        decodeJsString(session.eval(expandMacSectionJs()))
-        delay(800)
+        expandAllMacSections(session)
 
         val payload = decodeJsJson(session.eval(extractRowsJs()))
         val rows = payload?.optJSONArray("rows") ?: JSONArray()
@@ -492,10 +599,14 @@ object RouterAutomationEngine {
             }
         }
 
-        val isFilterPage = macFilterPageKeywords.any { textLow.contains(it) } ||
+        val isFilterPage = macFilterStrongKeywords.any { textLow.contains(it) } ||
+            (macFilterPageKeywords.any { textLow.contains(it) } && (
+                textLow.contains("mode") || textLow.contains("rule") ||
+                    textLow.contains("enable") || textLow.contains("new item") ||
+                    textLow.contains("add") || textLow.contains("delete")
+                )) ||
             session.currentUrl.lowercase(Locale.US).contains("macfilter") ||
-            session.currentUrl.lowercase(Locale.US).contains("blacklist") ||
-            session.currentUrl.lowercase(Locale.US).contains("access")
+            session.currentUrl.lowercase(Locale.US).contains("blacklist")
 
         when {
             isFilterPage && macs.isNotEmpty() -> AutomationResult.Success(
@@ -509,7 +620,7 @@ object RouterAutomationEngine {
             else -> AutomationResult.NeedsManualAction(
                 RouterAction.MAC_FILTER,
                 "لم نستطع الوصول لصفحة قائمة الحظر تلقائياً في هذا الموديل.",
-                debugInfo = session.buildDebug("سحب قائمة الحظر", routerInfo.brand.name)
+                debugInfo = session.bestOrCurrentDebug("سحب قائمة الحظر", routerInfo.brand.name)
             )
         }
     }
@@ -537,7 +648,7 @@ object RouterAutomationEngine {
             adminUser = adminUser,
             adminPass = adminPass,
             autoAcceptConfirm = true,
-            timeoutMs = 45_000L
+            timeoutMs = 52_000L
         ) { session, baseUrl ->
             val authErr = ensureLoggedIn<Unit>(session, routerInfo, baseUrl, adminUser, adminPass)
             if (authErr != null) return@withSession authErr
@@ -547,10 +658,10 @@ object RouterAutomationEngine {
                 routerInfo = routerInfo,
                 baseUrl = baseUrl,
                 action = RouterAction.WIFI,
-                targetKeywords = listOf("wlan basic", "wlan settings", "wlan ssid", "ssid configuration", "wireless settings", "ssid"),
+                strongKeywords = listOf("ssid name", "essid", "wpa passphrase", "wlan ssid configuration", "wlan basic", "wlan settings", "wireless settings"),
                 menuChains = wifiMenuChains
             )
-            delay(700)
+            delay(650)
 
             val res = decodeJsString(session.eval(wifiUpdateJs(cleanSsid, password, hidden)))
             when (res) {
@@ -561,7 +672,7 @@ object RouterAutomationEngine {
                 else -> AutomationResult.NeedsManualAction(
                     RouterAction.WIFI,
                     "واجهة إعدادات الواي فاي في هذا الموديل لم تطابق الحقول التلقائية ($res).",
-                    debugInfo = session.buildDebug("تعديل الواي فاي ($res)", routerInfo.brand.name)
+                    debugInfo = session.bestOrCurrentDebug("تعديل الواي فاي ($res)", routerInfo.brand.name)
                 )
             }
         }
@@ -577,7 +688,7 @@ object RouterAutomationEngine {
         routerInfo = routerInfo,
         adminUser = adminUser,
         adminPass = adminPass,
-        timeoutMs = 45_000L
+        timeoutMs = 50_000L
     ) { session, baseUrl ->
         val authErr = ensureLoggedIn<List<RouterLiveDevice>>(session, routerInfo, baseUrl, adminUser, adminPass)
         if (authErr != null) return@withSession authErr
@@ -603,43 +714,44 @@ object RouterAutomationEngine {
             }
         }
 
-        // 1) افحص الصفحة الرئيسية الأول (ZTE H188A بتعرض WLAN Device List مباشرة على الرئيسية!)
-        session.waitForDomContent(maxWaitMs = 4500L)
+        session.waitForInitialDom(maxWaitMs = 4000L)
         harvestCurrentView(defaultType = "")
 
-        // 2) لو فيها تبويبات WLAN Devices و LAN Devices (زي H188A) اضغط عليها واسحب الاثنين
-        if (decodeJsString(session.eval(clickMenuItemJs(listOf("wlan devices", "wireless devices")))) == "CLICKED") {
-            delay(850)
+        val beforeWlan = session.readInnerSignature()
+        if (decodeJsString(session.eval(clickMenuItemJs(listOf("wlan devices", "wireless devices"), emptyList()))).startsWith("CLICKED")) {
+            session.waitForDomChange(beforeWlan, maxWaitMs = 2600L)
             harvestCurrentView(defaultType = "Wi-Fi")
         }
-        if (decodeJsString(session.eval(clickMenuItemJs(listOf("lan devices", "ethernet devices", "wired devices")))) == "CLICKED") {
-            delay(850)
+
+        val beforeLan = session.readInnerSignature()
+        if (decodeJsString(session.eval(clickMenuItemJs(listOf("lan devices", "ethernet devices", "wired devices"), emptyList()))).startsWith("CLICKED")) {
+            session.waitForDomChange(beforeLan, maxWaitMs = 2600L)
             harvestCurrentView(defaultType = "LAN")
         }
 
-        // 3) لو لسه مفيش أجهزة، امشي على قوائم الراوتر بالترتيب
         if (collected.isEmpty()) {
             navigateMenuFirst(
                 session = session,
                 routerInfo = routerInfo,
                 baseUrl = baseUrl,
                 action = RouterAction.DEVICES,
-                targetKeywords = listOf("wlan device list", "device list", "lan devices", "connected devices", "userdevinfo", "dhcp client", "wireless stations"),
+                strongKeywords = listOf("wlan device list", "device list", "lan devices", "connected devices", "userdevinfo", "dhcp client", "wireless stations"),
                 menuChains = devicesMenuChains
             )
-            delay(900)
+            delay(750)
             harvestCurrentView(defaultType = "")
-            if (decodeJsString(session.eval(clickMenuItemJs(listOf("wlan devices")))) == "CLICKED") {
-                delay(800)
+            val bw = session.readInnerSignature()
+            if (decodeJsString(session.eval(clickMenuItemJs(listOf("wlan devices"), emptyList()))).startsWith("CLICKED")) {
+                session.waitForDomChange(bw, maxWaitMs = 2200L)
                 harvestCurrentView(defaultType = "Wi-Fi")
             }
-            if (decodeJsString(session.eval(clickMenuItemJs(listOf("lan devices")))) == "CLICKED") {
-                delay(800)
+            val bl = session.readInnerSignature()
+            if (decodeJsString(session.eval(clickMenuItemJs(listOf("lan devices"), emptyList()))).startsWith("CLICKED")) {
+                session.waitForDomChange(bl, maxWaitMs = 2200L)
                 harvestCurrentView(defaultType = "LAN")
             }
         }
 
-        // 4) حل أخير: نص خام من الصفحة لو كانت مش على شكل جدول HTML
         if (collected.isEmpty()) {
             val payload = decodeJsJson(session.eval(extractRowsJs()))
             payload?.optString("text").orEmpty().lineSequence().forEach { line ->
@@ -656,7 +768,7 @@ object RouterAutomationEngine {
             AutomationResult.NeedsManualAction(
                 RouterAction.DEVICES,
                 "لم نعثر على جدول أجهزة بـ MAC داخل هذا الموديل.",
-                debugInfo = session.buildDebug("سحب الأجهزة", routerInfo.brand.name)
+                debugInfo = session.bestOrCurrentDebug("سحب الأجهزة", routerInfo.brand.name)
             )
         } else {
             AutomationResult.Success(
@@ -676,7 +788,7 @@ object RouterAutomationEngine {
         routerInfo = routerInfo,
         adminUser = adminUser,
         adminPass = adminPass,
-        timeoutMs = 42_000L
+        timeoutMs = 48_000L
     ) { session, baseUrl ->
         val authErr = ensureLoggedIn<RouterDslSnapshot>(session, routerInfo, baseUrl, adminUser, adminPass)
         if (authErr != null) return@withSession authErr
@@ -686,10 +798,10 @@ object RouterAutomationEngine {
             routerInfo = routerInfo,
             baseUrl = baseUrl,
             action = RouterAction.DSL_INFO,
-            targetKeywords = listOf("snr margin", "attenuation", "attainable rate", "downstream line rate", "dslinfo", "vdsl", "adsl", "line status"),
+            strongKeywords = listOf("snr margin", "attenuation", "attainable rate", "downstream line rate", "dslinfo"),
             menuChains = dslMenuChains
         )
-        delay(800)
+        delay(650)
 
         val payload = decodeJsJson(session.eval(extractRowsJs()))
         val text = buildString {
@@ -708,10 +820,20 @@ object RouterAutomationEngine {
             AutomationResult.NeedsManualAction(
                 RouterAction.DSL_INFO,
                 "لم نستطع قراءة أرقام الخط تلقائياً في هذا الموديل.",
-                debugInfo = session.buildDebug("قراءة خط DSL", routerInfo.brand.name)
+                debugInfo = session.bestOrCurrentDebug("قراءة خط DSL", routerInfo.brand.name)
             )
         } else {
             AutomationResult.Success(parsed, "تمت قراءة بيانات الخط من الراوتر بنجاح.")
+        }
+    }
+
+    private suspend fun expandAllMacSections(session: AutomationWebSession) {
+        for (pass in 0 until 2) {
+            val res = decodeJsString(session.eval(expandMacSectionJs()))
+            session.addTrace("EXP${pass + 1}:$res")
+            if (res == "NONE" || res == "EXPANDED:0") break
+            delay(750)
+            session.waitForNoLoading(maxWaitMs = 2000L)
         }
     }
 
@@ -751,7 +873,7 @@ object RouterAutomationEngine {
         adminUser: String,
         adminPass: String,
         autoAcceptConfirm: Boolean = false,
-        timeoutMs: Long = 45_000L,
+        timeoutMs: Long = 52_000L,
         block: suspend (AutomationWebSession, String) -> AutomationResult<T>
     ): AutomationResult<T> {
         val baseUrl = effectiveBaseUrl(routerInfo)
@@ -777,7 +899,7 @@ object RouterAutomationEngine {
                 } catch (e: Exception) {
                     AutomationResult.Failed(
                         "تعذر تنفيذ العملية: ${e.message ?: "خطأ غير متوقع"}",
-                        debugInfo = session.buildDebug("خطأ برمجي", routerInfo.brand.name)
+                        debugInfo = session.bestOrCurrentDebug("خطأ برمجي", routerInfo.brand.name)
                     )
                 } finally {
                     session.dispose()
@@ -807,7 +929,6 @@ object RouterAutomationEngine {
             )
         }
 
-        // انتظر حتى يتحمل محتوى الصفحة الفعلي أو نموذج تسجيل الدخول (مهم جداً لراوترات AJAX مثل ZTE H188A)
         var needsLogin = false
         var gotContent = false
         for (attempt in 0 until 16) {
@@ -817,14 +938,14 @@ object RouterAutomationEngine {
                 gotContent = true
                 break
             }
-            val textLen = maxOf(state?.optInt("innerLen") ?: 0, state?.optInt("textLen") ?: 0)
+            val innerLen = state?.optInt("innerLen") ?: 0
             val frames = state?.optInt("frames") ?: 0
             val menus = state?.optInt("clickables") ?: 0
-            if (textLen > 40 || frames > 0 || menus >= 5) {
+            if (innerLen > 40 || frames > 0 || menus >= 5) {
                 gotContent = true
                 if (attempt >= 2) break
             }
-            delay(500)
+            delay(450)
         }
 
         if (!gotContent) {
@@ -853,14 +974,11 @@ object RouterAutomationEngine {
             )
         }
 
-        // تحقق من اختفاء خانة كلمة المرور وظهور القوائم
         var stillLogin = true
-        for (attempt in 0 until 14) {
-            delay(500)
+        for (attempt in 0 until 16) {
+            delay(450)
             val state = decodeJsJson(session.eval(pageStateJs()))
-            if (state?.optBoolean("hasPw") == false &&
-                maxOf(state.optInt("innerLen"), state.optInt("textLen")) > 30
-            ) {
+            if (state != null && !state.optBoolean("hasPw") && state.optInt("innerLen") > 30) {
                 stillLogin = false
                 break
             }
@@ -872,61 +990,116 @@ object RouterAutomationEngine {
                 debugInfo = session.buildDebug("بعد الضغط على دخول ($submitStatus)", routerInfo.brand.name)
             )
         } else {
-            delay(600)
+            session.waitForNoLoading(maxWaitMs = 2500L)
+            delay(500)
             null
         }
     }
 
+    private fun orderChains(brandName: String, chains: List<MenuChain>): List<MenuChain> {
+        val b = brandName.uppercase(Locale.US)
+        val matched = chains.filter { it.tag != "ALL" && b.contains(it.tag) }
+        val generic = chains.filter { it.tag == "ALL" }
+        val others = chains.filterNot { it.tag == "ALL" || b.contains(it.tag) }
+        return matched + generic + others
+    }
+
     /**
-     * نظام تنقل ذكي:
-     * 1) يفحص الصفحة الحالية أولاً.
-     * 2) يمشي على قوائم الراوتر بالضغط الفعلي (Menu-First) زي المستخدم العادي — عشان ما يبوظش جلسة SPA أو ZTE/Huawei/TP-Link.
-     * 3) فقط كحل أخير يجرب مسارات الـ Driver لو القوائم كلها ما وصلتش.
+     * نظام تنقل ذكي (Menu-First):
+     * 1) يبدأ بمسارات ماركة الراوتر نفسها ويضغط على العنصر التفاعلي الأعمق (<a> قبل <li>).
+     * 2) ينتظر تغيّر النص المرئي الفعلي (innerText) مش textContent بتاع الـ scripts.
+     * 3) يسجل أعمق صفحة وصلها وتتبّع كل خطوة قبل تجربة أي رابط احتياطي، ولا يمسح الصفحة الحالية بروابط قديمة إذا كانت القوائم تحركت فعلاً.
      */
     private suspend fun navigateMenuFirst(
         session: AutomationWebSession,
         routerInfo: RouterInfo,
         baseUrl: String,
         action: RouterAction,
-        targetKeywords: List<String>,
-        menuChains: List<List<List<String>>>
+        strongKeywords: List<String>,
+        menuChains: List<MenuChain>
     ) {
-        if (decodeJsString(session.eval(pageCheckJs(targetKeywords))) == "MATCH") return
+        if (decodeJsString(session.eval(pageCheckJs(strongKeywords))) == "MATCH") {
+            session.addTrace("ALREADY_MATCH")
+            return
+        }
 
-        // أولاً: جرب سلاسل القوائم (مناسبة لـ ZTE H188A / Huawei DG8045 / DN8245V / TP-Link)
-        for (chain in menuChains) {
-            var anyClicked = false
-            for (stepKeywords in chain) {
-                val clicked = decodeJsString(session.eval(clickMenuItemJs(stepKeywords)))
-                if (clicked == "CLICKED") {
-                    anyClicked = true
-                    delay(1000)
-                    session.waitForDomContent(maxWaitMs = 2500L)
-                    if (decodeJsString(session.eval(pageCheckJs(targetKeywords))) == "MATCH") {
-                        return
-                    }
+        val homeSig = session.readInnerSignature()
+        var anyPageMoved = false
+        val ordered = orderChains(routerInfo.brand.name, menuChains)
+
+        for ((cIdx, chain) in ordered.withIndex()) {
+            var stepsMovedInChain = 0
+            for ((sIdx, step) in chain.steps.withIndex()) {
+                val beforeSig = session.readInnerSignature()
+                var clickRes = decodeJsString(session.eval(clickMenuItemJs(step.keywords, step.exclude)))
+
+                // لو الخطوة السابقة لسه بتحمّل AJAX ادّيها فرصة تانية
+                if (!clickRes.startsWith("CLICKED") && stepsMovedInChain > 0) {
+                    delay(850)
+                    session.waitForNoLoading(maxWaitMs = 2000L)
+                    clickRes = decodeJsString(session.eval(clickMenuItemJs(step.keywords, step.exclude)))
+                }
+
+                if (!clickRes.startsWith("CLICKED")) {
+                    session.addTrace("C${cIdx + 1}S${sIdx + 1}:MISS(${step.keywords.first()})")
+                    // لو أول خطوة فشلت اترك السلسلة كلها عشان ما نضغطش قوائم في الصفحة الغلط
+                    break
+                }
+
+                val changed = session.waitForDomChange(beforeSig, maxWaitMs = 3600L)
+                stepsMovedInChain++
+                session.addTrace("C${cIdx + 1}S${sIdx + 1}:$clickRes(${if (changed) "CHG" else "NOCHG"})")
+
+                if (changed || session.readInnerSignature() != homeSig) {
+                    anyPageMoved = true
+                    session.captureDeepestSnapshot(routerInfo.brand.name)
+                }
+
+                if (decodeJsString(session.eval(pageCheckJs(strongKeywords))) == "MATCH") {
+                    session.addTrace("MATCHED")
+                    session.captureDeepestSnapshot(routerInfo.brand.name)
+                    return
                 }
             }
-            if (anyClicked && decodeJsString(session.eval(pageCheckJs(targetKeywords))) == "MATCH") {
-                return
+            if (stepsMovedInChain >= 2) {
+                session.captureDeepestSnapshot(routerInfo.brand.name)
             }
         }
 
-        // ثانياً: ضغط مباشر على أي عنصر يحمل الكلمة المستهدفة
-        if (decodeJsString(session.eval(clickMenuItemJs(targetKeywords))) == "CLICKED") {
-            delay(1200)
-            session.waitForDomContent(maxWaitMs = 2500L)
-            if (decodeJsString(session.eval(pageCheckJs(targetKeywords))) == "MATCH") return
+        // محاولة مباشرة على كلمة مستهدفة لو لسه موجودة في القائمة الجانبية
+        val directBefore = session.readInnerSignature()
+        val directClick = decodeJsString(session.eval(clickMenuItemJs(strongKeywords, emptyList())))
+        if (directClick.startsWith("CLICKED")) {
+            val chg = session.waitForDomChange(directBefore, maxWaitMs = 3200L)
+            session.addTrace("DIR:$directClick(${if (chg) "CHG" else "NOCHG"})")
+            if (chg) anyPageMoved = true
+            session.captureDeepestSnapshot(routerInfo.brand.name)
+            if (decodeJsString(session.eval(pageCheckJs(strongKeywords))) == "MATCH") return
         }
 
-        // ثالثاً: حل احتياطي أخير — مسارات الـ Driver فقط لو مفيش قوائم وصلت
+        // لو القوائم بالفعل نقلتنا جوه الراوتر (SPA زي ZTE H188A) لا تكسر الصفحة بروابط قديمة بترمي للرئيسية
+        if (anyPageMoved) {
+            session.addTrace("SKIP_FALLBACK_MOVED")
+            return
+        }
+
         val driver = RouterDriverFactory.forBrand(routerInfo.brand)
         val candidates = driver.candidatePaths(action).filter { it.isNotBlank() && it != "/" }
         for (path in candidates) {
             val loaded = session.load("$baseUrl$path")
-            if (!loaded) continue
-            session.waitForDomContent(maxWaitMs = 2500L)
-            if (decodeJsString(session.eval(pageCheckJs(targetKeywords))) == "MATCH") return
+            if (!loaded) {
+                session.addTrace("URL_FAIL:$path")
+                continue
+            }
+            session.waitForInitialDom(maxWaitMs = 2500L)
+            val sigNow = session.readInnerSignature()
+            if (sigNow != homeSig) {
+                session.captureDeepestSnapshot(routerInfo.brand.name)
+            }
+            if (decodeJsString(session.eval(pageCheckJs(strongKeywords))) == "MATCH") {
+                session.addTrace("URL_OK:$path")
+                return
+            }
         }
     }
 
@@ -1071,23 +1244,45 @@ object RouterAutomationEngine {
           var htmlLen = 0;
           var framesCount = 0;
           var clickables = 0;
+          var loading = false;
+          var headTxt = '';
+          var tailTxt = '';
           var ready = document.readyState || '';
+          function isShown(doc, el) {
+            if (!el) return false;
+            var cur = el;
+            var win = doc.defaultView || window;
+            while (cur && cur.nodeType === 1) {
+              var st = win.getComputedStyle ? win.getComputedStyle(cur) : null;
+              if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) {
+                return false;
+              }
+              cur = cur.parentElement;
+            }
+            return true;
+          }
           function scan(doc, depth) {
             if (!doc || depth > 3) return;
             try {
-              var win = doc.defaultView || window;
               if (doc.body) {
-                innerLen += (doc.body.innerText || '').trim().length;
+                var inner = (doc.body.innerText || '').trim();
+                var norm = inner.replace(/\s+/g, ' ');
+                innerLen += inner.length;
                 textLen += (doc.body.textContent || '').trim().length;
                 htmlLen += (doc.body.innerHTML || '').length;
+                if (headTxt.length < 140) headTxt += norm.slice(0, 140 - headTxt.length);
+                tailTxt = norm.slice(-140);
               }
               clickables += doc.querySelectorAll('a, button, li, [role="tab"], [role="button"]').length;
               var pws = doc.querySelectorAll('input[type="password"]');
               for (var i = 0; i < pws.length; i++) {
                 var pw = pws[i];
-                var st = win.getComputedStyle ? win.getComputedStyle(pw) : null;
-                var hidden = st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0');
-                if (!hidden && !pw.disabled) { hasPw = true; }
+                if (isShown(doc, pw) && !pw.disabled) { hasPw = true; }
+              }
+              var loaders = doc.querySelectorAll('#loading, #waitLoading, #blackMask, #div_loading, #mask, .loading, .spinner');
+              for (var l = 0; l < loaders.length; l++) {
+                var lr = loaders[l].getBoundingClientRect ? loaders[l].getBoundingClientRect() : null;
+                if (isShown(doc, loaders[l]) && lr && lr.width > 12 && lr.height > 12) { loading = true; }
               }
               var fr = doc.querySelectorAll('iframe, frame');
               framesCount += fr.length;
@@ -1104,6 +1299,8 @@ object RouterAutomationEngine {
             htmlLen: htmlLen,
             frames: framesCount,
             clickables: clickables,
+            loading: loading,
+            sig: innerLen + '|' + headTxt + '|' + tailTxt,
             ready: ready
           });
         })();
@@ -1113,13 +1310,24 @@ object RouterAutomationEngine {
         (function() {
           var seen = {};
           var items = [];
+          function isShown(doc, el) {
+            var cur = el;
+            var win = doc.defaultView || window;
+            while (cur && cur.nodeType === 1) {
+              var st = win.getComputedStyle ? win.getComputedStyle(cur) : null;
+              if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) return false;
+              cur = cur.parentElement;
+            }
+            return true;
+          }
           function scan(doc, depth) {
             if (!doc || depth > 3) return;
             try {
-              var els = doc.querySelectorAll('a, button, li, [role="tab"], h2, h3');
-              for (var i = 0; i < els.length && items.length < 14; i++) {
-                var t = (els[i].innerText || els[i].textContent || '').trim().replace(/\s+/g, ' ');
-                if (t.length >= 2 && t.length <= 28 && !seen[t]) {
+              var els = doc.querySelectorAll('a, button, li, [role="tab"], h1, h2, h3, span[id], p[id]');
+              for (var i = 0; i < els.length && items.length < 22; i++) {
+                if (!isShown(doc, els[i])) continue;
+                var t = (els[i].innerText || '').trim().replace(/\s+/g, ' ');
+                if (t.length >= 2 && t.length <= 32 && !seen[t]) {
                   seen[t] = true;
                   items.push(t);
                 }
@@ -1144,7 +1352,8 @@ object RouterAutomationEngine {
                 function gather(doc, depth) {
                   if (!doc || depth > 3) return;
                   if (doc.body) {
-                    all += ' ' + ((doc.body.innerText || doc.body.textContent || '')).slice(0, 30000);
+                    var inner = (doc.body.innerText || '').trim();
+                    all += ' ' + (inner.length > 0 ? inner : (doc.body.textContent || '')).slice(0, 35000);
                   }
                   var fr = doc.querySelectorAll('iframe, frame');
                   for (var f = 0; f < fr.length; f++) {
@@ -1213,55 +1422,105 @@ object RouterAutomationEngine {
         """.trimIndent()
     }
 
-    private fun clickMenuItemJs(keywords: List<String>): String {
+    private fun clickMenuItemJs(keywords: List<String>, exclude: List<String>): String {
         val kwJson = JSONArray(keywords.map { it.lowercase(Locale.US) }).toString()
+        val exclJson = JSONArray(exclude.map { it.lowercase(Locale.US) }).toString()
         return """
             (function() {
               var kws = $kwJson;
+              var excl = $exclJson;
               var best = null;
               var bestScore = -1;
+              var bestDepth = -1;
+
               function fireClick(el) {
                 try {
-                  el.dispatchEvent(new MouseEvent('mousedown', {bubbles:true, cancelable:true}));
-                  el.dispatchEvent(new MouseEvent('mouseup', {bubbles:true, cancelable:true}));
+                  var win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+                  if (el.scrollIntoView) el.scrollIntoView({block:'center', inline:'center'});
+                  el.dispatchEvent(new win.MouseEvent('mouseover', {bubbles:true, cancelable:true}));
+                  el.dispatchEvent(new win.MouseEvent('mouseenter', {bubbles:false, cancelable:true}));
+                  el.dispatchEvent(new win.MouseEvent('mousedown', {bubbles:true, cancelable:true}));
+                  el.dispatchEvent(new win.MouseEvent('mouseup', {bubbles:true, cancelable:true}));
                 } catch (e) {}
                 try { el.click(); return true; } catch (e) { return false; }
               }
-              function isVisible(doc, el) {
+
+              function isTrulyVisible(doc, el) {
+                var cur = el;
                 var win = doc.defaultView || window;
-                var st = win.getComputedStyle ? win.getComputedStyle(el) : null;
-                if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false;
+                while (cur && cur.nodeType === 1) {
+                  var st = win.getComputedStyle ? win.getComputedStyle(cur) : null;
+                  if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) {
+                    return false;
+                  }
+                  cur = cur.parentElement;
+                }
                 return true;
               }
-              function scan(doc, depth) {
-                if (!doc || depth > 3) return;
-                var items = doc.querySelectorAll('a, button, li, span[id], div[id], p[id], [role="tab"], [role="button"], h2, h3');
+
+              function getDepth(el) {
+                var d = 0, p = el;
+                while (p) { d++; p = p.parentElement; }
+                return d;
+              }
+
+              function scan(doc, depthOffset) {
+                if (!doc || depthOffset > 3) return;
+                var items = doc.querySelectorAll('a, button, input[type="button"], input[type="submit"], li, span, p, div, [role="tab"], [role="button"], h1, h2, h3, h4, td');
                 for (var i = 0; i < items.length; i++) {
                   var el = items[i];
-                  if (!isVisible(doc, el)) continue;
-                  var txt = ((el.innerText || el.textContent || '') + '').trim().replace(/\s+/g, ' ').toLowerCase();
+                  if (!isTrulyVisible(doc, el)) continue;
+                  var tag = (el.tagName || '').toUpperCase();
+                  var hasOnClick = el.hasAttribute && el.hasAttribute('onclick');
+                  if ((tag === 'DIV' || tag === 'TD') && el.children && el.children.length > 3 && !hasOnClick) continue;
+
+                  var txt = ((el.innerText || el.textContent || el.value || '') + '').trim().replace(/\s+/g, ' ').toLowerCase();
                   var meta = ((el.getAttribute('href') || '') + ' ' + (el.getAttribute('id') || '') + ' ' + (el.getAttribute('title') || '') + ' ' + (el.getAttribute('onclick') || '')).toLowerCase();
-                  if (txt.length > 48) continue;
+                  if (txt.length > 44) continue;
+
+                  var hasBad = false;
+                  for (var ex = 0; ex < excl.length; ex++) {
+                    if (txt.indexOf(excl[ex]) !== -1) { hasBad = true; break; }
+                  }
+                  if (hasBad) continue;
+
+                  var role = (el.getAttribute && (el.getAttribute('role') || '')).toLowerCase();
+                  var tagBoost = 2;
+                  if (tag === 'A' || tag === 'BUTTON' || (tag === 'INPUT' && (el.type === 'button' || el.type === 'submit')) || role === 'tab' || role === 'button') tagBoost = 15;
+                  else if (hasOnClick) tagBoost = 12;
+                  else if (tag === 'LI') tagBoost = 4;
+
+                  var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                  var rectBoost = (rect && rect.width > 1 && rect.height > 1) ? 8 : 0;
+                  var elDepth = depthOffset * 20 + getDepth(el);
+
                   for (var k = 0; k < kws.length; k++) {
                     var kw = kws[k];
                     var score = -1;
                     if (txt === kw) score = 100 - k;
-                    else if (txt.indexOf(kw) !== -1) score = 70 - k - Math.min(20, Math.max(0, txt.length - kw.length));
-                    else if (meta.indexOf(kw) !== -1 && (el.tagName === 'A' || el.tagName === 'BUTTON' || el.tagName === 'LI')) score = 40 - k;
-                    if (score > bestScore) {
-                      bestScore = score;
+                    else if (txt.length > 0 && txt.indexOf(kw) !== -1) score = 72 - k - Math.min(20, Math.max(0, txt.length - kw.length));
+                    else if (meta.indexOf(kw) !== -1 && (tag === 'A' || tag === 'BUTTON' || tag === 'LI' || hasOnClick)) score = 40 - k;
+                    if (score < 0) continue;
+
+                    var total = score + tagBoost + rectBoost;
+                    if (total > bestScore || (total === bestScore && elDepth > bestDepth)) {
+                      bestScore = total;
+                      bestDepth = elDepth;
                       best = el;
                     }
                   }
                 }
                 var frames = doc.querySelectorAll('iframe, frame');
                 for (var f = 0; f < frames.length; f++) {
-                  try { scan(frames[f].contentDocument, depth + 1); } catch (e) {}
+                  try { scan(frames[f].contentDocument, depthOffset + 1); } catch (e) {}
                 }
               }
+
               scan(document, 0);
               if (best) {
-                return fireClick(best) ? 'CLICKED' : 'CLICK_ERR';
+                var idPart = best.id ? ('#' + best.id) : '';
+                var txtPart = ((best.innerText || best.textContent || '') + '').trim().replace(/\s+/g, ' ').slice(0, 22);
+                return fireClick(best) ? ('CLICKED:' + best.tagName.toLowerCase() + idPart + ':' + txtPart) : 'CLICK_ERR';
               }
               return 'NOT_FOUND';
             })();
@@ -1270,28 +1529,87 @@ object RouterAutomationEngine {
 
     private fun expandMacSectionJs(): String = """
         (function() {
-          var targets = ['access control', 'rule configuration', 'mode configuration', 'mac filter', 'wi-fi mac filtering', 'wlan access rules'];
-          function scan(doc, depth) {
-            if (!doc || depth > 3) return false;
-            var headers = doc.querySelectorAll('div[id], h1, h2, h3, a, span[id], legend, p[id]');
-            for (var i = 0; i < headers.length; i++) {
-              var el = headers[i];
-              var txt = ((el.innerText || el.textContent || '') + '').trim().replace(/\s+/g, ' ').toLowerCase();
-              if (txt.length > 52) continue;
-              for (var t = 0; t < targets.length; t++) {
-                if (txt.indexOf(targets[t]) !== -1) {
-                  try { el.click(); } catch (e) {}
-                  return true;
-                }
-              }
+          var targets = [
+            'access control - mode',
+            'access control - rule',
+            'mode configuration',
+            'rule configuration',
+            'access control',
+            'wi-fi mac filtering',
+            'wlan access rules',
+            'mac filter'
+          ];
+          var clickedCount = 0;
+          var seenText = {};
+
+          function isShown(doc, el) {
+            var cur = el;
+            var win = doc.defaultView || window;
+            while (cur && cur.nodeType === 1) {
+              var st = win.getComputedStyle ? win.getComputedStyle(cur) : null;
+              if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) return false;
+              cur = cur.parentElement;
             }
-            var frames = doc.querySelectorAll('iframe, frame');
-            for (var f = 0; f < frames.length; f++) {
-              try { if (scan(frames[f].contentDocument, depth + 1)) return true; } catch (e) {}
+            return true;
+          }
+
+          function isNextSiblingOpen(doc, el) {
+            var sib = el.nextElementSibling || (el.parentElement ? el.parentElement.nextElementSibling : null);
+            if (!sib) return false;
+            if (!isShown(doc, sib)) return false;
+            var r = sib.getBoundingClientRect ? sib.getBoundingClientRect() : null;
+            if (r && r.height > 24 && sib.querySelectorAll('input, select, table, button').length > 0) {
+              return true;
             }
             return false;
           }
-          return scan(document, 0) ? 'EXPANDED' : 'NONE';
+
+          function scan(doc, depth) {
+            if (!doc || depth > 3) return;
+            var headers = doc.querySelectorAll('h1, h2, h3, h4, div, p, span, legend, a');
+            for (var i = 0; i < headers.length; i++) {
+              var el = headers[i];
+              if (!isShown(doc, el)) continue;
+              if (el.closest && el.closest('ul, nav, #mainNavigator')) continue;
+              if (el.tagName === 'DIV' && el.children && el.children.length > 3) continue;
+
+              var txt = ((el.innerText || el.textContent || '') + '').trim().replace(/\s+/g, ' ').toLowerCase();
+              if (txt.length < 6 || txt.length > 56) continue;
+              if (seenText[txt]) continue;
+
+              var matched = false;
+              for (var t = 0; t < targets.length; t++) {
+                if (txt.indexOf(targets[t]) !== -1) { matched = true; break; }
+              }
+              if (!matched) continue;
+
+              // تجنّب إغلاق شريط مفتوح بالفعل
+              if (isNextSiblingOpen(doc, el)) {
+                seenText[txt] = true;
+                continue;
+              }
+              var cls = ((el.className || '') + '').toLowerCase();
+              if (cls.indexOf('minus') !== -1 || cls.indexOf('unfold') !== -1) {
+                seenText[txt] = true;
+                continue;
+              }
+
+              // اضغط العنصر نفسه
+              seenText[txt] = true;
+              try {
+                if (el.scrollIntoView) el.scrollIntoView({block:'center'});
+                el.click();
+                clickedCount++;
+              } catch (e) {}
+            }
+            var frames = doc.querySelectorAll('iframe, frame');
+            for (var f = 0; f < frames.length; f++) {
+              try { scan(frames[f].contentDocument, depth + 1); } catch (e) {}
+            }
+          }
+
+          scan(document, 0);
+          return clickedCount > 0 ? ('EXPANDED:' + clickedCount) : 'NONE';
         })();
     """.trimIndent()
 
@@ -1339,9 +1657,14 @@ object RouterAutomationEngine {
               }
               function isUsable(doc, el) {
                 if (!el || el.disabled || el.type === 'hidden') return false;
+                var cur = el;
                 var win = doc.defaultView || window;
-                var st = win.getComputedStyle ? win.getComputedStyle(el) : null;
-                return !(st && (st.display === 'none' || st.visibility === 'hidden'));
+                while (cur && cur.nodeType === 1) {
+                  var st = win.getComputedStyle ? win.getComputedStyle(cur) : null;
+                  if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
+                  cur = cur.parentElement;
+                }
+                return true;
               }
               function collectDocs(doc, out, depth) {
                 if (!doc || depth > 3) return;
@@ -1399,9 +1722,14 @@ object RouterAutomationEngine {
 
               function isUsable(doc, el) {
                 if (!el || el.disabled || el.type === 'hidden') return false;
+                var cur = el;
                 var win = doc.defaultView || window;
-                var st = win.getComputedStyle ? win.getComputedStyle(el) : null;
-                return !(st && (st.display === 'none' || st.visibility === 'hidden'));
+                while (cur && cur.nodeType === 1) {
+                  var st = win.getComputedStyle ? win.getComputedStyle(cur) : null;
+                  if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
+                  cur = cur.parentElement;
+                }
+                return true;
               }
 
               function collectDocs(doc, out, depth) {
@@ -1473,7 +1801,6 @@ object RouterAutomationEngine {
                   continue;
                 }
 
-                // 1) تأكد أولاً إن وضع الحظر (Black List / Disallow) مفعّل (ضروري في ZTE H188A)
                 var radios = doc.querySelectorAll('input[type="radio"]');
                 for (var rd = 0; rd < radios.length; rd++) {
                   var rEl = radios[rd];
@@ -1513,7 +1840,6 @@ object RouterAutomationEngine {
                   }
                 }
 
-                // 2) تفعيل خانة Enable MAC Filter إن وجدت
                 var enableChecks = doc.querySelectorAll('#EnableMacFilter, input[type="checkbox"][id*="enable" i], input[type="checkbox"][name*="enable" i]');
                 for (var ec = 0; ec < enableChecks.length; ec++) {
                   if (isUsable(doc, enableChecks[ec]) && !enableChecks[ec].checked) {
@@ -1524,12 +1850,10 @@ object RouterAutomationEngine {
                   }
                 }
 
-                // 3) تحقق لو الجهاز محظور بالفعل
                 if (bodyNorm.indexOf(targetPlain) !== -1) {
                   return 'ALREADY_PRESENT';
                 }
 
-                // 4) ابحث عن خانات MAC الظاهرة
                 var macInputs = doc.querySelectorAll('#SourceMACAddress, #Frm_MacAddress, input[id*="mac" i], input[name*="mac" i], input[placeholder*=":" i]');
                 var visibleMacs = [];
                 for (var m = 0; m < macInputs.length; m++) {
@@ -1554,7 +1878,6 @@ object RouterAutomationEngine {
                   continue;
                 }
 
-                // 5) في راوترات ZTE H188A خانة الاسم (Name) مطلوبة مع الماك أدريس
                 var nameInput = doc.querySelector('#Frm_Alias, input[id*="alias" i], input[id*="name" i], input[name*="name" i], input[id*="desc" i]');
                 if (nameInput && isUsable(doc, nameInput) && (!nameInput.value || nameInput.value.trim() === '')) {
                   setVal(nameInput, targetName);
@@ -1666,7 +1989,6 @@ object RouterAutomationEngine {
                 }
               }
 
-              // Fallback لقوائم غير مبنية على <table>
               if (out.length === 0) {
                 var cards = doc.querySelectorAll('li, div[class*="device" i], div[class*="client" i]');
                 for (var k = 0; k < cards.length && out.length < 100; k++) {
@@ -1704,7 +2026,8 @@ object RouterAutomationEngine {
             if (!doc || depth > 3) return;
             try {
               if (doc.body) {
-                texts.push((doc.body.innerText || doc.body.textContent || '').slice(0, 28000));
+                var inner = (doc.body.innerText || '').trim();
+                texts.push((inner.length > 0 ? inner : (doc.body.textContent || '')).slice(0, 30000));
               }
               var trs = doc.querySelectorAll('tr');
               for (var i = 0; i < trs.length && rows.length < 300; i++) {
@@ -1753,6 +2076,9 @@ object RouterAutomationEngine {
         private var onFinished: ((String) -> Unit)? = null
         private var onError: ((String) -> Unit)? = null
         private var authAttempted = false
+        private val traceSteps = mutableListOf<String>()
+        private var deepestDebugSnapshot: String = ""
+
         var currentUrl: String = ""
             private set
 
@@ -1772,7 +2098,6 @@ object RouterAutomationEngine {
             isFocusableInTouchMode = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
 
-            // ربط الـ WebView خلف الواجهة فعلياً داخل Activity حتى يعمل Chromium وAJAX وinnerText بكامل قوتهم
             val root = activity?.findViewById<ViewGroup>(android.R.id.content)
             if (root != null) {
                 val lp = FrameLayout.LayoutParams(1080, 1920)
@@ -1851,6 +2176,12 @@ object RouterAutomationEngine {
             }
         }
 
+        fun addTrace(step: String) {
+            if (traceSteps.size < 18) traceSteps.add(step)
+        }
+
+        private fun traceText(): String = traceSteps.joinToString(" > ")
+
         suspend fun load(url: String, timeoutMs: Long = 12_000L): Boolean {
             authAttempted = false
             val ok = withTimeoutOrNull(timeoutMs) {
@@ -1876,14 +2207,47 @@ object RouterAutomationEngine {
             return ok == true
         }
 
-        suspend fun waitForDomContent(maxWaitMs: Long = 3_500L) {
-            val steps = (maxWaitMs / 400L).toInt().coerceAtLeast(1)
+        suspend fun readInnerSignature(): String {
+            val state = decodeJsJson(eval(pageStateJs(), timeoutMs = 1500L))
+            return state?.optString("sig").orEmpty()
+        }
+
+        suspend fun waitForInitialDom(maxWaitMs: Long = 3_500L) {
+            val steps = (maxWaitMs / 350L).toInt().coerceAtLeast(1)
             for (i in 0 until steps) {
                 val state = decodeJsJson(eval(pageStateJs(), timeoutMs = 1500L))
-                val len = maxOf(state?.optInt("innerLen") ?: 0, state?.optInt("textLen") ?: 0)
-                if (len > 80 && i >= 1) return
-                delay(400)
+                val innerLen = state?.optInt("innerLen") ?: 0
+                val loading = state?.optBoolean("loading") == true
+                if (innerLen > 60 && !loading && i >= 1) return
+                delay(350)
             }
+        }
+
+        suspend fun waitForNoLoading(maxWaitMs: Long = 2_500L) {
+            val steps = (maxWaitMs / 300L).toInt().coerceAtLeast(1)
+            for (i in 0 until steps) {
+                val state = decodeJsJson(eval(pageStateJs(), timeoutMs = 1500L))
+                if (state?.optBoolean("loading") != true) return
+                delay(300)
+            }
+        }
+
+        suspend fun waitForDomChange(prevSig: String, maxWaitMs: Long = 3_600L): Boolean {
+            val steps = (maxWaitMs / 350L).toInt().coerceAtLeast(1)
+            var changedSeen = false
+            var lastSig = prevSig
+            for (i in 0 until steps) {
+                delay(350)
+                val state = decodeJsJson(eval(pageStateJs(), timeoutMs = 1500L)) ?: continue
+                val curSig = state.optString("sig")
+                val loading = state.optBoolean("loading")
+                if (curSig.isNotBlank() && curSig != prevSig && !loading) {
+                    if (changedSeen && curSig == lastSig) return true
+                    changedSeen = true
+                    lastSig = curSig
+                }
+            }
+            return changedSeen
         }
 
         suspend fun eval(js: String, timeoutMs: Long = 8_000L): String {
@@ -1896,6 +2260,17 @@ object RouterAutomationEngine {
             }.orEmpty()
         }
 
+        suspend fun captureDeepestSnapshot(brand: String) {
+            deepestDebugSnapshot = buildDebug("آخر صفحة مفتوحة", brand)
+        }
+
+        suspend fun bestOrCurrentDebug(stage: String, brand: String): String {
+            val cur = buildDebug(stage, brand)
+            return if (deepestDebugSnapshot.isNotBlank() && !cur.contains("inner:0/")) {
+                "$cur\n[أعمق صفحة]: ${deepestDebugSnapshot.substringAfter("| الرابط: ").ifBlank { deepestDebugSnapshot }}"
+            } else cur
+        }
+
         suspend fun buildDebug(stage: String, brand: String): String {
             val title = runCatching { webView.title.orEmpty() }.getOrDefault("")
             val state = decodeJsJson(eval(pageStateJs(), timeoutMs = 2500L))
@@ -1906,7 +2281,9 @@ object RouterAutomationEngine {
             val textLen = state?.optInt("textLen") ?: 0
             val htmlLen = state?.optInt("htmlLen") ?: 0
             val attached = webView.parent != null
+            val trace = traceText()
             return "المرحلة: $stage | النوع: $brand | الرابط: ${currentUrl.ifBlank { "-" }} | العنوان: ${title.ifBlank { "-" }} | دخول: ${if (hasPw == true) "نعم" else "لا"} | Attached: $attached | Frames: $frames | inner:$innerLen/txt:$textLen/html:$htmlLen" +
+                (if (trace.isNotBlank()) " | الخطوات: $trace" else "") +
                 (if (menus.isNotBlank()) " | القوائم: $menus" else "")
         }
 
