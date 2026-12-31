@@ -69,6 +69,7 @@ import com.ahmed.routerpro.model.ConnectedDevice
 import com.ahmed.routerpro.model.PingResult
 import com.ahmed.routerpro.model.RouterAction
 import com.ahmed.routerpro.model.RouterInfo
+import com.ahmed.routerpro.net.DeviceNameResolver
 import com.ahmed.routerpro.net.NetworkTools
 import com.ahmed.routerpro.net.RouterDetector
 import com.ahmed.routerpro.ui.AmbientGlassBackground
@@ -168,11 +169,26 @@ private fun RouterProApp() {
         scope.launch {
             isScanning = true
             scanProgress = 0f
-            devices = NetworkTools.scanLanDevices(
+            val nicknames = store.getNicknames()
+            val knownIds = store.getKnownDevices()
+            val found = NetworkTools.scanLanDevices(
                 gatewayIp = routerInfo.gatewayIp,
-                nicknames = store.getNicknames(),
-                knownIds = store.getKnownDevices()
-            ) { scanProgress = it }
+                nicknames = nicknames,
+                knownIds = knownIds
+            ) { scanProgress = it * 0.6f }
+            devices = found
+
+            // جلب الأسماء الحقيقية للأجهزة عبر mDNS و Router DNS و NetBIOS و UPnP والمنافذ
+            devices = DeviceNameResolver.enrichDevices(
+                context = context,
+                devices = found,
+                gatewayIp = routerInfo.gatewayIp,
+                nicknames = nicknames,
+                knownIds = knownIds
+            ) { resolveProgress ->
+                scanProgress = 0.6f + resolveProgress * 0.4f
+            }
+
             isScanning = false
             AdManager.maybeShowInterstitial(context) {}
         }
@@ -234,6 +250,7 @@ private fun RouterProApp() {
                 AmbientGlassBackground(darkTheme = darkMode) {
                     Scaffold(
                         containerColor = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onBackground,
                         topBar = {
                             TopAppBar(
                                 title = {
@@ -248,6 +265,7 @@ private fun RouterProApp() {
                                         onClick = { openWhatsAppSupport(context) },
                                         shape = CircleShape,
                                         color = AppColors.WhatsApp.copy(alpha = 0.16f),
+                                        contentColor = AppColors.WhatsApp,
                                         border = BorderStroke(1.dp, AppColors.WhatsApp.copy(alpha = 0.48f)),
                                         modifier = Modifier.padding(end = 12.dp)
                                     ) {
@@ -285,6 +303,7 @@ private fun RouterProApp() {
                                 Surface(
                                     shape = RoundedCornerShape(28.dp),
                                     color = if (darkMode) Color(0xFF0E182B).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f),
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
