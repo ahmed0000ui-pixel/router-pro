@@ -161,6 +161,7 @@ private fun DslTab(
 
     var isReadingDsl by remember { mutableStateOf(false) }
     var dslReadStatus by remember { mutableStateOf("") }
+    var dslReadDebug by remember { mutableStateOf("") }
 
     val diagnosis = remember(stats) { NetworkTools.analyzeDsl(stats) }
     val efficiencyPct = remember(stats) {
@@ -251,14 +252,10 @@ private fun DslTab(
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = {
-                        val info = routerInfo
-                        if (info == null) {
-                            Toast.makeText(context, "افتح صفحة الخط بالراوتر — اربط routerInfo للسحب التلقائي", Toast.LENGTH_LONG).show()
-                            onOpenDslPage()
-                            return@OutlinedButton
-                        }
+                        val info = routerInfo ?: return@OutlinedButton
                         scope.launch {
                             isReadingDsl = true
+                            dslReadDebug = ""
                             dslReadStatus = "جاري قراءة بيانات الخط من الراوتر..."
                             when (val res = RouterAutomationEngine.readDslStats(context, info, adminUser, adminPass)) {
                                 is AutomationResult.Success -> {
@@ -276,16 +273,15 @@ private fun DslTab(
                                 }
                                 is AutomationResult.NeedsManualAction -> {
                                     dslReadStatus = res.message
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                    onOpenDslPage()
+                                    dslReadDebug = res.debugInfo
                                 }
                                 is AutomationResult.NeedsAuth -> {
                                     dslReadStatus = res.message
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                    dslReadDebug = res.debugInfo
                                 }
                                 is AutomationResult.Failed -> {
                                     dslReadStatus = res.message
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                    dslReadDebug = res.debugInfo
                                 }
                             }
                             isReadingDsl = false
@@ -305,6 +301,16 @@ private fun DslTab(
                 if (dslReadStatus.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(dslReadStatus, style = MaterialTheme.typography.labelSmall, color = AppColors.Cyan)
+                }
+                if (dslReadDebug.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(dslReadDebug, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString("$dslReadStatus\n$dslReadDebug"))
+                        Toast.makeText(context, "تم نسخ التشخيص", Toast.LENGTH_SHORT).show()
+                    }) { Text("نسخ التشخيص") }
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
