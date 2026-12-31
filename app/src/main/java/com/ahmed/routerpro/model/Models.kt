@@ -1,9 +1,7 @@
 package com.ahmed.routerpro.model
 
 object AppSupport {
-    // حط رقم الواتساب بتاعك بكود الدولة (مصر: 20) بدون + أو مسافات أو أصفار زايدة
-    // مثال: "201012345678"
-    const val WHATSAPP_NUMBER = "2010XXXXXXXX"
+    const val WHATSAPP_NUMBER = "201287024899"
     const val DEFAULT_MESSAGE = "مرحباً، أحتاج دعم فني بخصوص تطبيق راوتر برو"
 }
 
