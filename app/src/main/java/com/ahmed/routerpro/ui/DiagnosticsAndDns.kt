@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -39,6 +40,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,7 +56,11 @@ import androidx.compose.ui.unit.dp
 import com.ahmed.routerpro.model.DslStats
 import com.ahmed.routerpro.model.PingResult
 import com.ahmed.routerpro.model.RouterAction
+import com.ahmed.routerpro.model.RouterInfo
+import com.ahmed.routerpro.net.AutomationResult
 import com.ahmed.routerpro.net.NetworkTools
+import com.ahmed.routerpro.net.RouterAutomationEngine
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 private fun String.parseNum(fallback: Double = 0.0): Double {
@@ -85,7 +91,10 @@ fun DiagnosticsAndDnsScreen(
     pingResults: List<PingResult>,
     isPinging: Boolean,
     onRunPingTest: () -> Unit,
-    onOpenRouterAction: (RouterAction) -> Unit
+    onOpenRouterAction: (RouterAction) -> Unit,
+    routerInfo: RouterInfo? = null,
+    adminUser: String = "",
+    adminPass: String = ""
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -116,7 +125,14 @@ fun DiagnosticsAndDnsScreen(
         }
 
         when (subTab) {
-            0 -> DslTab(dslStats, onSaveDslStats) { onOpenRouterAction(RouterAction.DSL_INFO) }
+            0 -> DslTab(
+                stats = dslStats,
+                routerInfo = routerInfo,
+                adminUser = adminUser,
+                adminPass = adminPass,
+                onSave = onSaveDslStats,
+                onOpenDslPage = { onOpenRouterAction(RouterAction.DSL_INFO) }
+            )
             1 -> PingTab(pingResults, isPinging, onRunPingTest)
             else -> DnsTab { onOpenRouterAction(RouterAction.DNS) }
         }
@@ -126,11 +142,15 @@ fun DiagnosticsAndDnsScreen(
 @Composable
 private fun DslTab(
     stats: DslStats,
+    routerInfo: RouterInfo?,
+    adminUser: String,
+    adminPass: String,
     onSave: (DslStats) -> Unit,
     onOpenDslPage: () -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
 
     var downRate by remember(stats) { mutableStateOf(if (stats.downRateKbps > 0) String.format(Locale.US, "%.1f", stats.downRateKbps / 1000.0) else "") }
     var downMax by remember(stats) { mutableStateOf(if (stats.downMaxKbps > 0) String.format(Locale.US, "%.1f", stats.downMaxKbps / 1000.0) else "") }
@@ -138,6 +158,9 @@ private fun DslTab(
     var snr by remember(stats) { mutableStateOf(if (stats.downSnrDb > 0) String.format(Locale.US, "%.1f", stats.downSnrDb) else "") }
     var attn by remember(stats) { mutableStateOf(if (stats.downAttnDb > 0) String.format(Locale.US, "%.1f", stats.downAttnDb) else "") }
     var pkg by remember(stats) { mutableStateOf(stats.packageMbps.toString()) }
+
+    var isReadingDsl by remember { mutableStateOf(false) }
+    var dslReadStatus by remember { mutableStateOf("") }
 
     val diagnosis = remember(stats) { NetworkTools.analyzeDsl(stats) }
     val efficiencyPct = remember(stats) {
@@ -224,7 +247,65 @@ private fun DslTab(
 
         item {
             ModernCard {
-                Text("أدخل قراءات الخط (بالميجا / dB)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                Text("أدخل أو اسحب قراءات الخط (بالميجا / dB)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        val info = routerInfo
+                        if (info == null) {
+                            Toast.makeText(context, "افتح صفحة الخط بالراوتر — اربط routerInfo للسحب التلقائي", Toast.LENGTH_LONG).show()
+                            onOpenDslPage()
+                            return@OutlinedButton
+                        }
+                        scope.launch {
+                            isReadingDsl = true
+                            dslReadStatus = "جاري قراءة بيانات الخط من الراوتر..."
+                            when (val res = RouterAutomationEngine.readDslStats(context, info, adminUser, adminPass)) {
+                                is AutomationResult.Success -> {
+                                    val snap = res.data
+                                    val updated = stats.copy(
+                                        downRateKbps = if (snap.downRateKbps > 0) snap.downRateKbps else stats.downRateKbps,
+                                        downMaxKbps = if (snap.downMaxKbps > 0) snap.downMaxKbps else stats.downMaxKbps,
+                                        upRateKbps = if (snap.upRateKbps > 0) snap.upRateKbps else stats.upRateKbps,
+                                        downSnrDb = if (snap.downSnrDb > 0.0) snap.downSnrDb else stats.downSnrDb,
+                                        downAttnDb = if (snap.downAttnDb > 0.0) snap.downAttnDb else stats.downAttnDb
+                                    )
+                                    onSave(updated)
+                                    dslReadStatus = res.message
+                                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                }
+                                is AutomationResult.NeedsManualAction -> {
+                                    dslReadStatus = res.message
+                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                    onOpenDslPage()
+                                }
+                                is AutomationResult.NeedsAuth -> {
+                                    dslReadStatus = res.message
+                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                }
+                                is AutomationResult.Failed -> {
+                                    dslReadStatus = res.message
+                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                            isReadingDsl = false
+                        }
+                    },
+                    enabled = !isReadingDsl,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isReadingDsl) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Rounded.Sync, null, Modifier.size(18.dp), tint = AppColors.Emerald)
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isReadingDsl) "جاري القراءة من الراوتر..." else "سحب قراءات الخط تلقائياً من الراوتر")
+                }
+                if (dslReadStatus.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(dslReadStatus, style = MaterialTheme.typography.labelSmall, color = AppColors.Cyan)
+                }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
