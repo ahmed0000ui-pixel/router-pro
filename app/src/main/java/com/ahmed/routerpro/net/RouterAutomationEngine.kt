@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import android.net.http.SslError
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
 import android.webkit.JsResult
@@ -30,9 +31,13 @@ import kotlin.coroutines.resume
 
 sealed class AutomationResult<out T> {
     data class Success<T>(val data: T, val message: String) : AutomationResult<T>()
-    data class NeedsAuth(val message: String) : AutomationResult<Nothing>()
-    data class NeedsManualAction(val action: RouterAction, val message: String) : AutomationResult<Nothing>()
-    data class Failed(val message: String) : AutomationResult<Nothing>()
+    data class NeedsAuth(val message: String, val debugInfo: String = "") : AutomationResult<Nothing>()
+    data class NeedsManualAction(
+        val action: RouterAction,
+        val message: String,
+        val debugInfo: String = ""
+    ) : AutomationResult<Nothing>()
+    data class Failed(val message: String, val debugInfo: String = "") : AutomationResult<Nothing>()
 }
 
 data class RouterLiveDevice(
@@ -49,14 +54,106 @@ data class RouterDslSnapshot(
     val downAttnDb: Double
 )
 
+data class BlockedDeviceEntry(
+    val mac: String,
+    val name: String = "",
+    val ip: String = "",
+    val syncedToRouter: Boolean = false,
+    val blockedAtMs: Long = System.currentTimeMillis()
+)
+
+object BlockedDevicesStore {
+    private const val PREF_NAME = "router_pro_blocklist"
+    private const val KEY_ITEMS = "items_json"
+
+    fun load(context: Context): List<BlockedDeviceEntry> {
+        val raw = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_ITEMS, "[]")
+            .orEmpty()
+        val out = mutableListOf<BlockedDeviceEntry>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val mac = RouterAutomationEngine.normalizeMac(obj.optString("mac")) ?: continue
+                out.add(
+                    BlockedDeviceEntry(
+                        mac = mac,
+                        name = obj.optString("name"),
+                        ip = obj.optString("ip"),
+                        syncedToRouter = obj.optBoolean("syncedToRouter", false),
+                        blockedAtMs = obj.optLong("blockedAtMs", System.currentTimeMillis())
+                    )
+                )
+            }
+        }
+        return out.sortedByDescending { it.blockedAtMs }
+    }
+
+    fun saveBlock(context: Context, entry: BlockedDeviceEntry) {
+        val mac = RouterAutomationEngine.normalizeMac(entry.mac) ?: return
+        val current = load(context).associateBy { it.mac }.toMutableMap()
+        val prev = current[mac]
+        current[mac] = entry.copy(
+            mac = mac,
+            name = entry.name.ifBlank { prev?.name.orEmpty() },
+            ip = entry.ip.ifBlank { prev?.ip.orEmpty() }
+        )
+        persist(context, current.values.toList())
+    }
+
+    fun removeBlock(context: Context, macAddress: String) {
+        val mac = RouterAutomationEngine.normalizeMac(macAddress) ?: return
+        val next = load(context).filterNot { it.mac == mac }
+        persist(context, next)
+    }
+
+    fun mergeFromRouter(context: Context, routerMacs: List<String>) {
+        val current = load(context).associateBy { it.mac }.toMutableMap()
+        val normalizedRouter = routerMacs.mapNotNull { RouterAutomationEngine.normalizeMac(it) }.toSet()
+        for (mac in normalizedRouter) {
+            val existing = current[mac]
+            current[mac] = existing?.copy(syncedToRouter = true) ?: BlockedDeviceEntry(
+                mac = mac,
+                name = "محظور في الراوتر",
+                syncedToRouter = true
+            )
+        }
+        persist(context, current.values.toList())
+    }
+
+    private fun persist(context: Context, list: List<BlockedDeviceEntry>) {
+        val arr = JSONArray()
+        list.sortedByDescending { it.blockedAtMs }.forEach { e ->
+            arr.put(
+                JSONObject().apply {
+                    put("mac", e.mac)
+                    put("name", e.name)
+                    put("ip", e.ip)
+                    put("syncedToRouter", e.syncedToRouter)
+                    put("blockedAtMs", e.blockedAtMs)
+                }
+            )
+        }
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ITEMS, arr.toString())
+            .apply()
+    }
+}
+
 object RouterAutomationEngine {
 
     private val ipv4Regex = Regex("""\b(?:10|172|192)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b""")
     private val macRegex = Regex("""\b(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b""")
 
-    /**
-     * إعادة تشغيل الراوتر فعلياً بعد تأكيد صريح من المستخدم.
-     */
+    fun normalizeMac(raw: String): String? {
+        val hex = raw.trim().uppercase(Locale.US).filter { it in '0'..'9' || it in 'A'..'F' }
+        if (hex.length != 12) return null
+        if (hex == "000000000000" || hex == "FFFFFFFFFFFF") return null
+        return hex.chunked(2).joinToString(":")
+    }
+
     suspend fun rebootRouter(
         context: Context,
         routerInfo: RouterInfo,
@@ -68,16 +165,18 @@ object RouterAutomationEngine {
         adminUser = adminUser,
         adminPass = adminPass,
         autoAcceptConfirm = true
-    ) { session ->
-        val authErr = ensureLoggedIn<Unit>(session, routerInfo, adminUser, adminPass)
+    ) { session, baseUrl ->
+        val authErr = ensureLoggedIn<Unit>(session, routerInfo, baseUrl, adminUser, adminPass)
         if (authErr != null) return@withSession authErr
 
+        val targetKeywords = listOf("reboot", "restart", "reset", "إعادة التشغيل", "إعادة تشغيل")
         navigateToAction(
             session = session,
             routerInfo = routerInfo,
+            baseUrl = baseUrl,
             action = RouterAction.REBOOT,
             parentKeywords = listOf("management", "system", "maintenance", "admin", "advanced", "الإدارة", "النظام"),
-            targetKeywords = listOf("reboot", "restart", "reset", "إعادة التشغيل", "إعادة تشغيل")
+            targetKeywords = targetKeywords
         )
 
         val res = decodeJsString(session.eval(rebootClickJs()))
@@ -88,14 +187,12 @@ object RouterAutomationEngine {
             )
             else -> AutomationResult.NeedsManualAction(
                 RouterAction.REBOOT,
-                "لم نتمكن من تأكيد زر إعادة التشغيل في هذا الموديل — تم فتح صفحة إعادة التشغيل لإتمامها بضغطة واحدة."
+                "لم نعثر على زر إعادة التشغيل داخل هذا الموديل.",
+                debugInfo = session.buildDebug("إعادة التشغيل ($res)", routerInfo.brand.name)
             )
         }
     }
 
-    /**
-     * حظر أو فك حظر جهاز فعلياً عبر MAC Filter في صفحة الراوتر.
-     */
     suspend fun setMacBlock(
         context: Context,
         routerInfo: RouterInfo,
@@ -105,7 +202,7 @@ object RouterAutomationEngine {
         block: Boolean
     ): AutomationResult<Unit> {
         val mac = normalizeMac(macAddress)
-            ?: return AutomationResult.Failed("عنوان MAC غير صالح أو غير متاح لهذا الجهاز")
+            ?: return AutomationResult.Failed("عنوان MAC غير صالح أو غير متاح لهذا الجهاز.")
 
         return withSession(
             context = context,
@@ -113,13 +210,14 @@ object RouterAutomationEngine {
             adminUser = adminUser,
             adminPass = adminPass,
             autoAcceptConfirm = true
-        ) { session ->
-            val authErr = ensureLoggedIn<Unit>(session, routerInfo, adminUser, adminPass)
+        ) { session, baseUrl ->
+            val authErr = ensureLoggedIn<Unit>(session, routerInfo, baseUrl, adminUser, adminPass)
             if (authErr != null) return@withSession authErr
 
             navigateToAction(
                 session = session,
                 routerInfo = routerInfo,
+                baseUrl = baseUrl,
                 action = RouterAction.MAC_FILTER,
                 parentKeywords = listOf("security", "wlan", "wifi", "local network", "network", "الأمان", "الشبكة"),
                 targetKeywords = listOf("mac filter", "macfilter", "access control", "blacklist", "filter", "حظر")
@@ -127,7 +225,7 @@ object RouterAutomationEngine {
 
             val firstAttempt = decodeJsString(session.eval(macFilterActionJs(mac, block)))
             val finalStatus = if (firstAttempt == "OPENED_NEW_FORM") {
-                delay(800)
+                delay(1100)
                 decodeJsString(session.eval(macFilterActionJs(mac, block)))
             } else {
                 firstAttempt
@@ -135,23 +233,87 @@ object RouterAutomationEngine {
 
             when (finalStatus) {
                 "BLOCK_SUBMITTED" -> AutomationResult.Success(Unit, "تم إرسال أمر حظر الجهاز ($mac) للراوتر.")
-                "ALREADY_PRESENT" -> AutomationResult.Success(Unit, "العنوان ($mac) موجود بالفعل في قائمة الحظر.")
-                "UNBLOCK_SUBMITTED" -> AutomationResult.Success(Unit, "تم إرسال أمر فك الحظر عن ($mac).")
+                "ALREADY_PRESENT" -> AutomationResult.Success(Unit, "العنوان ($mac) موجود بالفعل في قائمة الحظر بالراوتر.")
+                "UNBLOCK_SUBMITTED" -> AutomationResult.Success(Unit, "تم إرسال أمر فك الحظر عن ($mac) للراوتر.")
                 "NOT_FOUND" -> AutomationResult.NeedsManualAction(
                     RouterAction.MAC_FILTER,
-                    "لم نعثر على العنوان ($mac) داخل قائمة الحظر — افتح صفحة الفلتر للمراجعة."
+                    "لم نعثر على العنوان ($mac) داخل جدول الحظر بالراوتر.",
+                    debugInfo = session.buildDebug("فك الحظر (غير موجود بالجدول)", routerInfo.brand.name)
                 )
                 else -> AutomationResult.NeedsManualAction(
                     RouterAction.MAC_FILTER,
-                    "واجهة فلتر MAC في هذا الموديل مختلفة — تم فتح الصفحة الجاهزة لإتمام العملية."
+                    "واجهة فلتر MAC في هذا الموديل لم تطابق الأزرار التلقائية ($finalStatus).",
+                    debugInfo = session.buildDebug(
+                        if (block) "حظر MAC ($finalStatus)" else "فك حظر MAC ($finalStatus)",
+                        routerInfo.brand.name
+                    )
                 )
             }
         }
     }
 
-    /**
-     * تحديث اسم شبكة الواي فاي / كلمة المرور / إخفاء الشبكة مباشرة في الراوتر.
-     */
+    suspend fun readBlockedMacs(
+        context: Context,
+        routerInfo: RouterInfo,
+        adminUser: String,
+        adminPass: String
+    ): AutomationResult<List<String>> = withSession(
+        context = context,
+        routerInfo = routerInfo,
+        adminUser = adminUser,
+        adminPass = adminPass
+    ) { session, baseUrl ->
+        val authErr = ensureLoggedIn<List<String>>(session, routerInfo, baseUrl, adminUser, adminPass)
+        if (authErr != null) return@withSession authErr
+
+        val filterKeywords = listOf("mac filter", "macfilter", "access control", "blacklist", "filter", "حظر")
+        navigateToAction(
+            session = session,
+            routerInfo = routerInfo,
+            baseUrl = baseUrl,
+            action = RouterAction.MAC_FILTER,
+            parentKeywords = listOf("security", "wlan", "wifi", "local network", "network", "الأمان", "الشبكة"),
+            targetKeywords = filterKeywords
+        )
+
+        val payload = decodeJsJson(session.eval(extractRowsJs()))
+        val rows = payload?.optJSONArray("rows") ?: JSONArray()
+        val text = payload?.optString("text").orEmpty()
+        val textLow = text.lowercase(Locale.US)
+        val macs = linkedSetOf<String>()
+
+        for (i in 0 until rows.length()) {
+            macRegex.findAll(rows.optString(i)).forEach { m ->
+                normalizeMac(m.value)?.let { macs.add(it) }
+            }
+        }
+        if (macs.isEmpty()) {
+            macRegex.findAll(text).forEach { m ->
+                normalizeMac(m.value)?.let { macs.add(it) }
+            }
+        }
+
+        val isFilterPage = filterKeywords.any { textLow.contains(it) } ||
+            session.currentUrl.lowercase(Locale.US).contains("macfilter") ||
+            session.currentUrl.lowercase(Locale.US).contains("blacklist")
+
+        when {
+            macs.isNotEmpty() -> AutomationResult.Success(
+                macs.toList(),
+                "تم سحب ${macs.size} عنوان محظور من الراوتر."
+            )
+            isFilterPage -> AutomationResult.Success(
+                emptyList(),
+                "صفحة الحظر مفتوحة ولا توجد أجهزة محظورة حالياً داخل الراوتر."
+            )
+            else -> AutomationResult.NeedsManualAction(
+                RouterAction.MAC_FILTER,
+                "لم نستطع الوصول لصفحة قائمة الحظر تلقائياً في هذا الموديل.",
+                debugInfo = session.buildDebug("سحب قائمة الحظر", routerInfo.brand.name)
+            )
+        }
+    }
+
     suspend fun updateWifiSettings(
         context: Context,
         routerInfo: RouterInfo,
@@ -175,13 +337,14 @@ object RouterAutomationEngine {
             adminUser = adminUser,
             adminPass = adminPass,
             autoAcceptConfirm = true
-        ) { session ->
-            val authErr = ensureLoggedIn<Unit>(session, routerInfo, adminUser, adminPass)
+        ) { session, baseUrl ->
+            val authErr = ensureLoggedIn<Unit>(session, routerInfo, baseUrl, adminUser, adminPass)
             if (authErr != null) return@withSession authErr
 
             navigateToAction(
                 session = session,
                 routerInfo = routerInfo,
+                baseUrl = baseUrl,
                 action = RouterAction.WIFI,
                 parentKeywords = listOf("wlan", "wireless", "wifi", "local network", "network", "الواي فاي"),
                 targetKeywords = listOf("wlan basic", "wlan settings", "wireless settings", "ssid", "basic", "wifi")
@@ -195,15 +358,13 @@ object RouterAutomationEngine {
                 )
                 else -> AutomationResult.NeedsManualAction(
                     RouterAction.WIFI,
-                    "واجهة إعدادات الواي فاي في هذا الموديل مختلفة — تم نسخ الباسورد وفتح الصفحة للتطبيق اليدوي."
+                    "واجهة إعدادات الواي فاي في هذا الموديل لم تطابق الحقول التلقائية ($res).",
+                    debugInfo = session.buildDebug("تعديل الواي فاي ($res)", routerInfo.brand.name)
                 )
             }
         }
     }
 
-    /**
-     * سحب قائمة الأجهزة المتصلة الحقيقية (IP + MAC + اسم الجهاز إن وجد) من صفحة الراوتر.
-     */
     suspend fun readConnectedDevices(
         context: Context,
         routerInfo: RouterInfo,
@@ -214,18 +375,21 @@ object RouterAutomationEngine {
         routerInfo = routerInfo,
         adminUser = adminUser,
         adminPass = adminPass
-    ) { session ->
-        val authErr = ensureLoggedIn<List<RouterLiveDevice>>(session, routerInfo, adminUser, adminPass)
+    ) { session, baseUrl ->
+        val authErr = ensureLoggedIn<List<RouterLiveDevice>>(session, routerInfo, baseUrl, adminUser, adminPass)
         if (authErr != null) return@withSession authErr
 
         navigateToAction(
             session = session,
             routerInfo = routerInfo,
+            baseUrl = baseUrl,
             action = RouterAction.DEVICES,
             parentKeywords = listOf("status", "local network", "network", "lan", "home", "الحالة"),
             targetKeywords = listOf("connected", "userdevinfo", "client", "dhcp", "attached", "hosts", "devices", "الأجهزة")
         )
 
+        // انتظر لحظة إضافية لجداول AJAX
+        delay(600)
         val payload = decodeJsJson(session.eval(extractRowsJs()))
         val rows = payload?.optJSONArray("rows") ?: JSONArray()
         val found = linkedMapOf<String, RouterLiveDevice>()
@@ -268,7 +432,8 @@ object RouterAutomationEngine {
         if (found.isEmpty()) {
             AutomationResult.NeedsManualAction(
                 RouterAction.DEVICES,
-                "لم نعثر على جدول أجهزة بـ MAC في هذه الصفحة — تم فتح صفحة الأجهزة داخل الراوتر."
+                "لم نعثر على جدول أجهزة بـ MAC داخل هذا الموديل.",
+                debugInfo = session.buildDebug("سحب الأجهزة (${rows.length()} سطر)", routerInfo.brand.name)
             )
         } else {
             AutomationResult.Success(
@@ -278,9 +443,6 @@ object RouterAutomationEngine {
         }
     }
 
-    /**
-     * قراءة بيانات خط DSL/VDSL الفعلية من صفحة الراوتر.
-     */
     suspend fun readDslStats(
         context: Context,
         routerInfo: RouterInfo,
@@ -291,18 +453,20 @@ object RouterAutomationEngine {
         routerInfo = routerInfo,
         adminUser = adminUser,
         adminPass = adminPass
-    ) { session ->
-        val authErr = ensureLoggedIn<RouterDslSnapshot>(session, routerInfo, adminUser, adminPass)
+    ) { session, baseUrl ->
+        val authErr = ensureLoggedIn<RouterDslSnapshot>(session, routerInfo, baseUrl, adminUser, adminPass)
         if (authErr != null) return@withSession authErr
 
         navigateToAction(
             session = session,
             routerInfo = routerInfo,
+            baseUrl = baseUrl,
             action = RouterAction.DSL_INFO,
             parentKeywords = listOf("status", "internet", "wan", "diagnostics", "الحالة"),
             targetKeywords = listOf("dslinfo", "dsl", "xdsl", "vdsl", "adsl", "line status", "wan status")
         )
 
+        delay(500)
         val payload = decodeJsJson(session.eval(extractRowsJs()))
         val text = buildString {
             append(payload?.optString("text").orEmpty())
@@ -319,11 +483,20 @@ object RouterAutomationEngine {
         if (parsed == null) {
             AutomationResult.NeedsManualAction(
                 RouterAction.DSL_INFO,
-                "لم نستطع قراءة أرقام الخط تلقائياً في هذا الموديل — تم فتح صفحة الخط للمراجعة."
+                "لم نستطع قراءة أرقام الخط تلقائياً في هذا الموديل.",
+                debugInfo = session.buildDebug("قراءة خط DSL", routerInfo.brand.name)
             )
         } else {
             AutomationResult.Success(parsed, "تمت قراءة بيانات الخط من الراوتر بنجاح.")
         }
+    }
+
+    private fun effectiveBaseUrl(routerInfo: RouterInfo): String {
+        val b = routerInfo.baseUrl.trim().trimEnd('/')
+        if (b.isNotBlank()) return b
+        val gw = routerInfo.gatewayIp.trim().trimEnd('/')
+        if (gw.isBlank()) return ""
+        return if (gw.startsWith("http://") || gw.startsWith("https://")) gw else "http://$gw"
     }
 
     private suspend fun <T> withSession(
@@ -332,28 +505,36 @@ object RouterAutomationEngine {
         adminUser: String,
         adminPass: String,
         autoAcceptConfirm: Boolean = false,
-        timeoutMs: Long = 32_000L,
-        block: suspend (AutomationWebSession) -> AutomationResult<T>
+        timeoutMs: Long = 38_000L,
+        block: suspend (AutomationWebSession, String) -> AutomationResult<T>
     ): AutomationResult<T> {
-        if (!isPrivateBaseUrl(routerInfo.baseUrl)) {
-            return AutomationResult.Failed("عنوان الراوتر غير محلي أو غير آمن.")
+        val baseUrl = effectiveBaseUrl(routerInfo)
+        if (!isPrivateBaseUrl(baseUrl)) {
+            return AutomationResult.Failed(
+                "عنوان الراوتر غير مكتشف أو غير محلي.",
+                debugInfo = "الرابط: $baseUrl | Gateway: ${routerInfo.gatewayIp} | النوع: ${routerInfo.brand.name}"
+            )
         }
         return withContext(Dispatchers.Main) {
             val outcome = withTimeoutOrNull(timeoutMs) {
                 val session = AutomationWebSession(context, adminUser, adminPass, autoAcceptConfirm)
                 try {
-                    block(session)
+                    block(session, baseUrl)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    AutomationResult.Failed("تعذر تنفيذ العملية: ${e.message ?: "خطأ غير متوقع"}")
+                    AutomationResult.Failed(
+                        "تعذر تنفيذ العملية: ${e.message ?: "خطأ غير متوقع"}",
+                        debugInfo = session.buildDebug("خطأ برمجي", routerInfo.brand.name)
+                    )
                 } finally {
                     session.dispose()
                 }
             }
             outcome ?: AutomationResult.NeedsManualAction(
                 action = RouterAction.HOME,
-                message = "استغرق الراوتر وقتاً طويلاً للرد — افتح صفحة الراوتر لإكمال العملية."
+                message = "استغرق الراوتر وقتاً طويلاً للرد — تأكد من اتصالك بواي فاي الراوتر وأعد المحاولة.",
+                debugInfo = "انتهى الوقت المحدد (38 ثانية) | الرابط: $baseUrl | النوع: ${routerInfo.brand.name}"
             )
         }
     }
@@ -361,37 +542,69 @@ object RouterAutomationEngine {
     private suspend fun <T> ensureLoggedIn(
         session: AutomationWebSession,
         routerInfo: RouterInfo,
+        baseUrl: String,
         adminUser: String,
         adminPass: String
     ): AutomationResult<T>? {
-        val base = routerInfo.baseUrl.trimEnd('/')
         val driver = RouterDriverFactory.forBrand(routerInfo.brand)
-
-        val loaded = session.load("$base/")
+        val loaded = session.load("$baseUrl/")
         if (!loaded) {
-            return AutomationResult.Failed("تعذر الوصول إلى صفحة الراوتر — تأكد أنك متصل بالواي فاي الخاص به.")
+            return AutomationResult.Failed(
+                "تعذر الوصول إلى الراوتر — تأكد أنك متصل بشبكة الواي فاي الخاصة به.",
+                debugInfo = session.buildDebug("فتح الرئيسية فشل", routerInfo.brand.name)
+            )
         }
-        delay(650)
 
-        val needsLogin = decodeJsString(session.eval(hasPasswordFieldJs())) == "YES"
+        // انتظر حتى تظهر خانة كلمة المرور أو محتوى الصفحة (لأن بعض الراوترات تحمل بـ JS/Iframe)
+        var needsLogin = false
+        for (attempt in 0 until 10) {
+            val state = decodeJsJson(session.eval(pageStateJs()))
+            if (state?.optBoolean("hasPw") == true) {
+                needsLogin = true
+                break
+            }
+            val textLen = state?.optInt("textLen") ?: 0
+            val frames = state?.optInt("frames") ?: 0
+            if (attempt >= 2 && (textLen > 60 || frames > 0)) {
+                break
+            }
+            delay(500)
+        }
+
         if (!needsLogin) return null
 
         if (adminUser.isBlank() || adminPass.isBlank()) {
-            return AutomationResult.NeedsAuth("احفظ اسم المستخدم وكلمة مرور صفحة الراوتر في تبويب الأدوات أولاً.")
+            return AutomationResult.NeedsAuth(
+                "احفظ اسم المستخدم وكلمة مرور صفحة الراوتر في تبويب الأدوات أولاً.",
+                debugInfo = session.buildDebug("تسجيل الدخول (بيانات ناقصة)", routerInfo.brand.name)
+            )
         }
 
         val submitStatus = decodeJsString(session.eval(loginAndSubmitJs(driver.autofillJs(adminUser, adminPass))))
         if (submitStatus == "NO_FORM") {
             return AutomationResult.NeedsManualAction(
                 RouterAction.HOME,
-                "لم نعثر على نموذج تسجيل الدخول — افتح صفحة الراوتر وسجّل الدخول مرة واحدة."
+                "لم نعثر على نموذج تسجيل الدخول التلقائي في هذا الموديل.",
+                debugInfo = session.buildDebug("تسجيل الدخول (NO_FORM)", routerInfo.brand.name)
             )
         }
 
-        delay(2200)
-        val stillLogin = decodeJsString(session.eval(hasPasswordFieldJs())) == "YES"
+        // تحقق من اختفاء خانة كلمة المرور بعد الضغط على دخول
+        var stillLogin = true
+        for (attempt in 0 until 12) {
+            delay(500)
+            val state = decodeJsJson(session.eval(pageStateJs()))
+            if (state?.optBoolean("hasPw") == false) {
+                stillLogin = false
+                break
+            }
+        }
+
         return if (stillLogin) {
-            AutomationResult.NeedsAuth("فشل تسجيل الدخول التلقائي — تأكد من كلمة مرور الراوتر أو عدم وجود رمز تحقق.")
+            AutomationResult.NeedsAuth(
+                "فشل تسجيل الدخول التلقائي — تأكد من كلمة مرور صفحة الراوتر أو عدم وجود رمز تحقق (Captcha).",
+                debugInfo = session.buildDebug("بعد الضغط على دخول ($submitStatus)", routerInfo.brand.name)
+            )
         } else {
             null
         }
@@ -400,17 +613,17 @@ object RouterAutomationEngine {
     private suspend fun navigateToAction(
         session: AutomationWebSession,
         routerInfo: RouterInfo,
+        baseUrl: String,
         action: RouterAction,
         parentKeywords: List<String>,
         targetKeywords: List<String>
     ) {
-        val base = routerInfo.baseUrl.trimEnd('/')
         val driver = RouterDriverFactory.forBrand(routerInfo.brand)
         val candidates = driver.candidatePaths(action).filter { it.isNotBlank() && it != "/" }
 
         var firstValidPath: String? = null
         for (path in candidates) {
-            val loaded = session.load("$base$path")
+            val loaded = session.load("$baseUrl$path")
             if (!loaded) continue
             delay(850)
             val state = decodeJsString(session.eval(pageCheckJs(targetKeywords)))
@@ -420,23 +633,23 @@ object RouterAutomationEngine {
             }
         }
         if (firstValidPath != null) {
-            session.load("$base$firstValidPath")
-            delay(900)
+            session.load("$baseUrl$firstValidPath")
+            delay(950)
             return
         }
 
-        // تنقل على خطوتين للقوائم المنسدلة أو الفرعية (ZTE / TP-Link / Generic)
+        // تنقّل في القوائم على خطوتين لراوترات ZTE وTP-Link والموديلات الأخرى
         val directClick = decodeJsString(session.eval(clickMenuItemJs(targetKeywords)))
         if (directClick == "CLICKED") {
-            delay(1400)
+            delay(1600)
             return
         }
         val parentClick = decodeJsString(session.eval(clickMenuItemJs(parentKeywords)))
         if (parentClick == "CLICKED") {
-            delay(950)
+            delay(1000)
             val subClick = decodeJsString(session.eval(clickMenuItemJs(targetKeywords)))
             if (subClick == "CLICKED") {
-                delay(1400)
+                delay(1600)
             }
         }
     }
@@ -446,13 +659,6 @@ object RouterAutomationEngine {
         val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
         if (scheme != "http" && scheme != "https") return false
         return RouterDetector.isPrivateHost(uri.host)
-    }
-
-    private fun normalizeMac(raw: String): String? {
-        val hex = raw.trim().uppercase(Locale.US).filter { it in '0'..'9' || it in 'A'..'F' }
-        if (hex.length != 12) return null
-        if (hex == "000000000000" || hex == "FFFFFFFFFFFF") return null
-        return hex.chunked(2).joinToString(":")
     }
 
     private fun jsEsc(value: String): String = value
@@ -581,6 +787,37 @@ object RouterAutomationEngine {
         )
     }
 
+    private fun pageStateJs(): String = """
+        (function() {
+          var hasPw = false;
+          var textLen = 0;
+          var framesCount = 0;
+          function scan(doc, depth) {
+            if (!doc || depth > 3) return;
+            try {
+              var win = doc.defaultView || window;
+              if (doc.body && doc.body.innerText) {
+                textLen += doc.body.innerText.trim().length;
+              }
+              var pws = doc.querySelectorAll('input[type="password"]');
+              for (var i = 0; i < pws.length; i++) {
+                var pw = pws[i];
+                var st = win.getComputedStyle ? win.getComputedStyle(pw) : null;
+                var hidden = st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0');
+                if (!hidden && !pw.disabled) { hasPw = true; }
+              }
+              var fr = doc.querySelectorAll('iframe, frame');
+              framesCount += fr.length;
+              for (var f = 0; f < fr.length; f++) {
+                try { scan(fr[f].contentDocument, depth + 1); } catch (e) {}
+              }
+            } catch (e) {}
+          }
+          scan(document, 0);
+          return JSON.stringify({ hasPw: hasPw, textLen: textLen, frames: framesCount });
+        })();
+    """.trimIndent()
+
     private fun pageCheckJs(keywords: List<String>): String {
         val kwJson = JSONArray(keywords.map { it.lowercase(Locale.US) }).toString()
         return """
@@ -601,37 +838,33 @@ object RouterAutomationEngine {
         """.trimIndent()
     }
 
-    private fun hasPasswordFieldJs(): String = """
-        (function() {
-          function check(doc, depth) {
-            if (!doc || depth > 2) return false;
-            var pw = doc.querySelector('input[type="password"]');
-            if (pw) {
-              var r = pw.getBoundingClientRect();
-              if (r.width > 0 && r.height > 0) return true;
-            }
-            var frames = doc.querySelectorAll('iframe, frame');
-            for (var i = 0; i < frames.length; i++) {
-              try { if (check(frames[i].contentDocument, depth + 1)) return true; } catch (e) {}
-            }
-            return false;
-          }
-          return check(document, 0) ? 'YES' : 'NO';
-        })();
-    """.trimIndent()
-
     private fun loginAndSubmitJs(driverAutofillJs: String): String {
         val autofillExpr = driverAutofillJs.trim().removeSuffix(";")
         return """
             (function() {
               var fillResult = (function() { return $autofillExpr })();
+              function fireExtra(doc, depth) {
+                if (!doc || depth > 3) return;
+                var inputs = doc.querySelectorAll('input[type="text"], input[type="password"], input[name*="user" i], input[name*="pass" i]');
+                for (var i = 0; i < inputs.length; i++) {
+                  try {
+                    inputs[i].dispatchEvent(new Event('keyup', {bubbles:true}));
+                    inputs[i].dispatchEvent(new Event('blur', {bubbles:true}));
+                  } catch (e) {}
+                }
+                var frames = doc.querySelectorAll('iframe, frame');
+                for (var f = 0; f < frames.length; f++) {
+                  try { fireExtra(frames[f].contentDocument, depth + 1); } catch (e) {}
+                }
+              }
+              fireExtra(document, 0);
               function clickSubmit(doc, depth) {
-                if (!doc || depth > 2) return false;
-                var btn = doc.querySelector('#loginbutton, #Btn_Login, #LoginId, #btnLogin, #pc-login-btn, input[type="submit"], button[type="submit"]');
+                if (!doc || depth > 3) return false;
+                var btn = doc.querySelector('#loginbutton, #Btn_Login, #LoginId, #btnLogin, #pc-login-btn, input[type="submit"], button[type="submit"], .loginBtn');
                 if (!btn) {
-                  var list = doc.querySelectorAll('button, input[type="button"]');
+                  var list = doc.querySelectorAll('button, input[type="button"], a');
                   for (var j = 0; j < list.length; j++) {
-                    var txt = (list[j].innerText || list[j].value || '').toLowerCase();
+                    var txt = ((list[j].innerText || list[j].value || '') + ' ' + (list[j].id || '')).toLowerCase();
                     if (txt.indexOf('login') !== -1 || txt.indexOf('log in') !== -1 || txt.indexOf('sign in') !== -1 || txt.indexOf('دخول') !== -1) {
                       btn = list[j];
                       break;
@@ -659,8 +892,8 @@ object RouterAutomationEngine {
             (function() {
               var kws = $kwJson;
               function scan(doc, depth) {
-                if (!doc || depth > 2) return false;
-                var items = doc.querySelectorAll('a, button, li, span[role="button"], div[role="button"]');
+                if (!doc || depth > 3) return false;
+                var items = doc.querySelectorAll('a, button, li, span[role="button"], div[role="button"], span[id], div[id]');
                 for (var k = 0; k < kws.length; k++) {
                   var kw = kws[k];
                   for (var i = 0; i < items.length; i++) {
@@ -687,7 +920,7 @@ object RouterAutomationEngine {
     private fun rebootClickJs(): String = """
         (function() {
           function tryClick(doc, depth) {
-            if (!doc || depth > 2) return false;
+            if (!doc || depth > 3) return false;
             var direct = doc.querySelector('#btnReboot, #Frm_Reboot, #btn_reboot');
             if (direct) { direct.click(); return true; }
             var els = doc.querySelectorAll('button, input[type="button"], input[type="submit"], a');
@@ -726,13 +959,14 @@ object RouterAutomationEngine {
                   el.dispatchEvent(new Event('change', {bubbles:true}));
                 } catch (e) {}
               }
-              function isVisible(el) {
-                if (!el) return false;
-                var r = el.getBoundingClientRect();
-                return r.width > 0 && r.height > 0 && !el.disabled;
+              function isUsable(doc, el) {
+                if (!el || el.disabled || el.type === 'hidden') return false;
+                var win = doc.defaultView || window;
+                var st = win.getComputedStyle ? win.getComputedStyle(el) : null;
+                return !(st && (st.display === 'none' || st.visibility === 'hidden'));
               }
               function collectDocs(doc, out, depth) {
-                if (!doc || depth > 2) return;
+                if (!doc || depth > 3) return;
                 out.push(doc);
                 var frames = doc.querySelectorAll('iframe, frame');
                 for (var i = 0; i < frames.length; i++) {
@@ -746,11 +980,11 @@ object RouterAutomationEngine {
                 var ssidEl = doc.querySelector('#wlSsid, #ESSID, #Frm_ESSID, input[id*="ssid" i], input[name*="ssid" i], input[id*="essid" i], input[name*="essid" i]');
                 var passEl = doc.querySelector('#wlWpaPsk, #PreSharedKey, #Frm_KeyPassphrase, input[id*="psk" i], input[name*="psk" i], input[id*="passphrase" i], input[name*="passphrase" i], input[id*="wpa" i][type="password"], input[id*="key" i][type="password"]');
                 var changed = false;
-                if (isVisible(ssidEl)) { setVal(ssidEl, '$ssidEsc'); changed = true; }
-                if ('$passEsc'.length >= 8 && isVisible(passEl)) { setVal(passEl, '$passEsc'); changed = true; }
+                if (isUsable(doc, ssidEl)) { setVal(ssidEl, '$ssidEsc'); changed = true; }
+                if ('$passEsc'.length >= 8 && isUsable(doc, passEl)) { setVal(passEl, '$passEsc'); changed = true; }
                 if (!changed) continue;
                 var hideEl = doc.querySelector('#wlHide, #ESSIDHideEnable, input[type="checkbox"][id*="hide" i], input[type="checkbox"][name*="hide" i]');
-                if (hideEl && isVisible(hideEl)) {
+                if (hideEl && isUsable(doc, hideEl)) {
                   var want = ${if (hidden) "true" else "false"};
                   if (hideEl.checked !== want) hideEl.click();
                 }
@@ -783,8 +1017,15 @@ object RouterAutomationEngine {
               var targetPlain = '$macPlain';
               var doBlock = ${if (block) "true" else "false"};
 
+              function isUsable(doc, el) {
+                if (!el || el.disabled || el.type === 'hidden') return false;
+                var win = doc.defaultView || window;
+                var st = win.getComputedStyle ? win.getComputedStyle(el) : null;
+                return !(st && (st.display === 'none' || st.visibility === 'hidden'));
+              }
+
               function collectDocs(doc, out, depth) {
-                if (!doc || depth > 2) return;
+                if (!doc || depth > 3) return;
                 out.push(doc);
                 var frames = doc.querySelectorAll('iframe, frame');
                 for (var i = 0; i < frames.length; i++) {
@@ -824,6 +1065,12 @@ object RouterAutomationEngine {
                           return 'UNBLOCK_SUBMITTED';
                         }
                       }
+                      var chk = rows[r].querySelector('input[type="checkbox"]');
+                      if (chk) {
+                        chk.click();
+                        var delTop = doc.querySelector('#DeleteButton, #btnDelete, #Btn_Delete');
+                        if (delTop) { delTop.click(); return 'UNBLOCK_SUBMITTED'; }
+                      }
                     }
                   }
                   continue;
@@ -837,8 +1084,7 @@ object RouterAutomationEngine {
                 var visibleMacs = [];
                 for (var m = 0; m < macInputs.length; m++) {
                   var el = macInputs[m];
-                  var rect = el.getBoundingClientRect();
-                  if ((el.type === 'text' || !el.type) && rect.width > 0 && rect.height > 0 && !el.disabled) {
+                  if ((el.type === 'text' || !el.type) && isUsable(doc, el)) {
                     visibleMacs.push(el);
                   }
                 }
@@ -909,7 +1155,7 @@ object RouterAutomationEngine {
           var texts = [];
           var macRe = /(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}/;
           function collect(doc, depth) {
-            if (!doc || depth > 2) return;
+            if (!doc || depth > 3) return;
             try {
               if (doc.body && doc.body.innerText) {
                 texts.push(doc.body.innerText.slice(0, 25000));
@@ -954,6 +1200,8 @@ object RouterAutomationEngine {
         private var onFinished: ((String) -> Unit)? = null
         private var onError: ((String) -> Unit)? = null
         private var authAttempted = false
+        var currentUrl: String = ""
+            private set
 
         val webView: WebView = WebView(context).apply {
             settings.javaScriptEnabled = true
@@ -961,6 +1209,12 @@ object RouterAutomationEngine {
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+            // إعطاء مقاس حقيقي للـ WebView في الخلفية حتى تعمل الفحوصات والقوائم بشكل سليم
+            val wSpec = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+            val hSpec = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+            measure(wSpec, hSpec)
+            layout(0, 0, 1080, 1920)
 
             webChromeClient = object : WebChromeClient() {
                 override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
@@ -984,6 +1238,7 @@ object RouterAutomationEngine {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (!url.isNullOrBlank() && url != "about:blank") {
+                        currentUrl = url
                         onFinished?.invoke(url)
                     }
                 }
@@ -1046,6 +1301,7 @@ object RouterAutomationEngine {
                         onFinished = null
                         onError = null
                     }
+                    currentUrl = url
                     webView.loadUrl(url)
                 }
             }
@@ -1060,6 +1316,15 @@ object RouterAutomationEngine {
                     }
                 }
             }.orEmpty()
+        }
+
+        suspend fun buildDebug(stage: String, brand: String): String {
+            val title = runCatching { webView.title.orEmpty() }.getOrDefault("")
+            val state = decodeJsJson(eval(pageStateJs(), timeoutMs = 2500L))
+            val hasPw = state?.optBoolean("hasPw")
+            val frames = state?.optInt("frames") ?: 0
+            val textLen = state?.optInt("textLen") ?: 0
+            return "المرحلة: $stage | النوع: $brand | الرابط: ${currentUrl.ifBlank { "-" }} | العنوان: ${title.ifBlank { "-" }} | دخول: ${if (hasPw == true) "نعم" else "لا"} | Frames: $frames | النص: $textLen"
         }
 
         fun dispose() {
