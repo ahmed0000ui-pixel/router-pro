@@ -78,6 +78,7 @@ import com.ahmed.routerpro.ui.DevicesAndWifiScreen
 import com.ahmed.routerpro.ui.DiagnosticsAndDnsScreen
 import com.ahmed.routerpro.ui.HomeDashboard
 import com.ahmed.routerpro.ui.OnboardingScreen
+import com.ahmed.routerpro.ui.QuotaSyncScreen
 import com.ahmed.routerpro.ui.RouterProTheme
 import com.ahmed.routerpro.ui.RouterWebViewScreen
 import com.ahmed.routerpro.ui.ToolsAndAccountScreen
@@ -123,6 +124,7 @@ private fun RouterProApp() {
     var darkMode by remember { mutableStateOf(store.isDarkMode()) }
     var onboardingDone by remember { mutableStateOf(store.isOnboardingDone()) }
     var selectedModel by remember { mutableStateOf(store.getSelectedModel()) }
+    var showQuotaSync by remember { mutableStateOf(false) }
 
     var activeTab by remember { mutableStateOf(AppTab.HOME) }
     var networkSubTab by remember { mutableIntStateOf(0) }
@@ -178,7 +180,6 @@ private fun RouterProApp() {
             ) { scanProgress = it * 0.6f }
             devices = found
 
-            // جلب الأسماء الحقيقية للأجهزة عبر mDNS و Router DNS و NetBIOS و UPnP والمنافذ
             devices = DeviceNameResolver.enrichDevices(
                 context = context,
                 devices = found,
@@ -227,8 +228,8 @@ private fun RouterProApp() {
 
     RouterProTheme(darkTheme = darkMode) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            if (!onboardingDone) {
-                OnboardingScreen(
+            when {
+                !onboardingDone -> OnboardingScreen(
                     initialModel = selectedModel,
                     initialUser = adminUser,
                     initialPass = adminPass,
@@ -246,8 +247,20 @@ private fun RouterProApp() {
                         refreshRouter()
                     }
                 )
-            } else {
-                AmbientGlassBackground(darkTheme = darkMode) {
+
+                showQuotaSync -> QuotaSyncScreen(
+                    currentQuota = quota,
+                    darkMode = darkMode,
+                    onQuotaSynced = { updated ->
+                        store.saveQuota(updated)
+                        quota = updated
+                        showQuotaSync = false
+                        Toast.makeText(context, "تم تحديث رصيد الباقة الحقيقي", Toast.LENGTH_SHORT).show()
+                    },
+                    onClose = { showQuotaSync = false }
+                )
+
+                else -> AmbientGlassBackground(darkTheme = darkMode) {
                     Scaffold(
                         containerColor = Color.Transparent,
                         contentColor = MaterialTheme.colorScheme.onBackground,
@@ -366,6 +379,7 @@ private fun RouterProApp() {
                                     quota = quota,
                                     dslDiagnosis = dslDiagnosis,
                                     onRefresh = { refreshRouter() },
+                                    onSyncQuota = { showQuotaSync = true },
                                     onOpenDevices = { networkSubTab = 0; activeTab = AppTab.NETWORK },
                                     onOpenWifiQr = { networkSubTab = 1; activeTab = AppTab.NETWORK },
                                     onOpenDsl = { diagSubTab = 0; activeTab = AppTab.DIAG },
