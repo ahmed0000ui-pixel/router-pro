@@ -145,9 +145,23 @@ private fun DevicesTab(
     onToggleTrust: (String, Boolean) -> Unit,
     onBlockViaRouter: () -> Unit
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
     var editingDevice by remember { mutableStateOf<ConnectedDevice?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var filterMode by remember { mutableIntStateOf(0) } // 0: الكل, 1: جديد, 2: موثوق
+
     val intruders = devices.count { !it.isRouter && !it.isKnown }
+    val trustedCount = devices.count { !it.isRouter && it.isKnown }
+
+    val filteredDevices = remember(devices, filterMode) {
+        when (filterMode) {
+            1 -> devices.filter { !it.isRouter && !it.isKnown }
+            2 -> devices.filter { !it.isRouter && it.isKnown }
+            else -> devices
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -179,7 +193,32 @@ private fun DevicesTab(
             }
         }
 
-        if (intruders > 0) {
+        if (devices.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = filterMode == 0,
+                        onClick = { filterMode = 0 },
+                        label = { Text("الكل (${devices.size})") }
+                    )
+                    FilterChip(
+                        selected = filterMode == 1,
+                        onClick = { filterMode = 1 },
+                        label = { Text("غير موثق ($intruders)") }
+                    )
+                    FilterChip(
+                        selected = filterMode == 2,
+                        onClick = { filterMode = 2 },
+                        label = { Text("موثوق ($trustedCount)") }
+                    )
+                }
+            }
+        }
+
+        if (intruders > 0 && filterMode != 2) {
             item {
                 ModernCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -200,7 +239,7 @@ private fun DevicesTab(
             }
         }
 
-        items(devices, key = { it.ip }) { d ->
+        items(filteredDevices, key = { it.ip }) { d ->
             ModernCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -252,6 +291,12 @@ private fun DevicesTab(
                                 else -> AppColors.Amber
                             }
                         )
+                    }
+                    IconButton(onClick = {
+                        clipboard.setText(AnnotatedString(d.ip))
+                        Toast.makeText(context, "تم نسخ ${d.ip}", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = "نسخ IP", modifier = Modifier.size(18.dp))
                     }
                     IconButton(onClick = {
                         editingDevice = d
@@ -317,6 +362,16 @@ private fun WifiAndQrTab(
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var fullScreenQr by remember { mutableStateOf(false) }
 
+    val passStrength = remember(password) {
+        when {
+            password.length < 8 -> "ضعيف (أقل من 8 أحرف)" to AppColors.Rose
+            password.length >= 12 && password.any { it.isDigit() } && password.any { !it.isLetterOrDigit() } ->
+                "قوي جداً" to AppColors.Emerald
+            password.length >= 10 && password.any { it.isDigit() } -> "جيد" to AppColors.Cyan
+            else -> "متوسط" to AppColors.Amber
+        }
+    }
+
     LaunchedEffect(ssid, password, hidden) {
         qrBitmap = withContext(Dispatchers.Default) {
             NetworkTools.generateWifiQrBitmap(ssid.trim(), password, hidden)
@@ -353,6 +408,13 @@ private fun WifiAndQrTab(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (password.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("قوة الباسورد:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        StatusPill(passStrength.first, passStrength.second)
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
