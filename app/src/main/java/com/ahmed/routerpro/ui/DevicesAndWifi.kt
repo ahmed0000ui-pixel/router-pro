@@ -90,6 +90,7 @@ import com.ahmed.routerpro.net.BlockedDeviceEntry
 import com.ahmed.routerpro.net.BlockedDevicesStore
 import com.ahmed.routerpro.net.NetworkTools
 import com.ahmed.routerpro.net.RouterAutomationEngine
+import com.ahmed.routerpro.net.RouterDeviceCache
 import com.ahmed.routerpro.net.RouterLiveDevice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -134,6 +135,7 @@ fun DevicesAndWifiScreen(
 
     LaunchedEffect(Unit) {
         blockedList = BlockedDevicesStore.load(context)
+        liveDevices = RouterDeviceCache.load(context)
     }
 
     fun pullLiveDevices() {
@@ -143,10 +145,11 @@ fun DevicesAndWifiScreen(
             isPullingLive = true
             statusIsError = false
             debugReport = ""
-            statusMessage = "جاري الدخول للراوتر وسحب الأجهزة المتصلة..."
+            statusMessage = "جاري الدخول للراوتر وسحب الأجهزة بأسمائها وعناوين MAC..."
             when (val res = RouterAutomationEngine.readConnectedDevices(context, info, adminUser, adminPass)) {
                 is AutomationResult.Success -> {
                     liveDevices = res.data
+                    RouterDeviceCache.save(context, res.data)
                     statusMessage = res.message
                     statusIsError = false
                     Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
@@ -213,8 +216,16 @@ fun DevicesAndWifiScreen(
             busyMac = req.mac
             statusIsError = false
             debugReport = ""
-            statusMessage = if (req.block) "جاري حظر ${req.mac} في الراوتر..." else "جاري فك حظر ${req.mac} في الراوتر..."
-            val res = RouterAutomationEngine.setMacBlock(context, info, adminUser, adminPass, req.mac, req.block)
+            statusMessage = if (req.block) "جاري حظر ${req.name.ifBlank { req.mac }} في الراوتر..." else "جاري فك حظر ${req.name.ifBlank { req.mac }} في الراوتر..."
+            val res = RouterAutomationEngine.setMacBlock(
+                context = context,
+                routerInfo = info,
+                adminUser = adminUser,
+                adminPass = adminPass,
+                macAddress = req.mac,
+                block = req.block,
+                deviceName = req.name
+            )
             when (res) {
                 is AutomationResult.Success -> {
                     if (req.block) {
@@ -470,8 +481,8 @@ private fun DevicesTab(
     var renameText by remember { mutableStateOf("") }
     var filterMode by remember { mutableIntStateOf(0) }
 
-    val macByIp = remember(liveDevices) {
-        liveDevices.filter { it.ip.isNotBlank() && it.mac.isNotBlank() }.associate { it.ip to it.mac }
+    val liveByIp = remember(liveDevices) {
+        liveDevices.filter { it.ip.isNotBlank() }.associateBy { it.ip }
     }
 
     val intruders = devices.count { !it.isRouter && !it.isKnown }
@@ -492,10 +503,10 @@ private fun DevicesTab(
     ) {
         item {
             ModernCard {
-                Text("الأجهزة المتصلة والتحكم الفعلي", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                Text("الأجهزة المتصلة بأسمائها والتحكم الفعلي", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "اسحب الأجهزة بعناوين MAC من الراوتر لتفعيل الحظر والاستعادة مباشرة من داخل التطبيق بدون ما تخرج لصفحة الراوتر.",
+                    "اسحب الأجهزة مباشرة من الراوتر لإظهار أسمائها الحقيقية وعناوين MAC وتفعيل الحظر والاستعادة من داخل التطبيق.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -548,18 +559,33 @@ private fun DevicesTab(
 
         if (liveDevices.isNotEmpty()) {
             item {
-                SectionHeader("الأجهزة الفعلية من الراوتر (${liveDevices.size})", "حظر أو استعادة فورية بـ MAC")
+                SectionHeader("الأجهزة الفعلية من الراوتر (${liveDevices.size})", "بأسمائها الحقيقية وعناوين MAC")
             }
             items(liveDevices, key = { it.mac }) { ld ->
                 val isBlocked = blockedMacs.contains(ld.mac)
                 val isBusy = busyMac == ld.mac
+                val nameToShow = ld.hostName.ifBlank { "جهاز متصل بالراوتر" }
                 GlassCard(glowColor = if (isBlocked) AppColors.Rose else AppColors.Emerald) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background((if (isBlocked) AppColors.Rose else AppColors.Emerald).copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Devices,
+                                contentDescription = null,
+                                tint = if (isBlocked) AppColors.Rose else AppColors.Emerald
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(ld.hostName.ifBlank { "جهاز متصل بالراوتر" }, fontWeight = FontWeight.Bold)
+                            Text(nameToShow, fontWeight = FontWeight.Bold)
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Text(
                                     (if (ld.ip.isNotBlank()) "${ld.ip} • " else "") + ld.mac,
@@ -567,9 +593,16 @@ private fun DevicesTab(
                                     color = AppColors.Cyan
                                 )
                             }
-                            if (isBlocked) {
-                                Spacer(Modifier.height(4.dp))
-                                StatusPill("موجود في قائمة الحظر", AppColors.Rose)
+                            Spacer(Modifier.height(4.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (ld.connectionType.isNotBlank()) {
+                                    StatusPill(ld.connectionType, AppColors.Cyan)
+                                }
+                                if (isBlocked) {
+                                    StatusPill("محظور", AppColors.Rose)
+                                } else {
+                                    StatusPill("متصل", AppColors.Emerald)
+                                }
                             }
                         }
                         IconButton(onClick = {
@@ -580,37 +613,35 @@ private fun DevicesTab(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (isBlocked) {
-                            Button(
-                                onClick = { onRequestUnblock(ld.mac, ld.hostName, ld.ip) },
-                                enabled = !isBusy,
-                                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Emerald),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                if (isBusy) {
-                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                                } else {
-                                    Icon(Icons.Rounded.Restore, null, Modifier.size(17.dp))
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text("استعادة / فك الحظر")
+                    if (isBlocked) {
+                        Button(
+                            onClick = { onRequestUnblock(ld.mac, nameToShow, ld.ip) },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = AppColors.Emerald),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                            } else {
+                                Icon(Icons.Rounded.Restore, null, Modifier.size(17.dp))
                             }
-                        } else {
-                            Button(
-                                onClick = { onRequestBlock(ld.mac, ld.hostName, ld.ip) },
-                                enabled = !isBusy,
-                                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Rose),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                if (isBusy) {
-                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                                } else {
-                                    Icon(Icons.Rounded.Block, null, Modifier.size(17.dp))
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text("حظر الجهاز من الراوتر")
+                            Spacer(Modifier.width(6.dp))
+                            Text("استعادة / فك الحظر")
+                        }
+                    } else {
+                        Button(
+                            onClick = { onRequestBlock(ld.mac, nameToShow, ld.ip) },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = AppColors.Rose),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                            } else {
+                                Icon(Icons.Rounded.Block, null, Modifier.size(17.dp))
                             }
+                            Spacer(Modifier.width(6.dp))
+                            Text("حظر الجهاز من الراوتر")
                         }
                     }
                 }
@@ -623,7 +654,7 @@ private fun DevicesTab(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterChip(selected = filterMode == 0, onClick = { filterMode = 0 }, label = { Text("الكل (${devices.size})") })
+                    FilterChip(selected = filterMode == 0, onClick = { filterMode = 0 }, label = { Text("الفحص المحلي (${devices.size})") })
                     FilterChip(selected = filterMode == 1, onClick = { filterMode = 1 }, label = { Text("غير موثق ($intruders)") })
                     FilterChip(selected = filterMode == 2, onClick = { filterMode = 2 }, label = { Text("موثوق ($trustedCount)") })
                 }
@@ -638,7 +669,7 @@ private fun DevicesTab(
                         Spacer(Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("تنبيه: يوجد $intruders جهاز غير موثق", fontWeight = FontWeight.Bold, color = AppColors.Amber)
-                            Text("اسحب قائمة الراوتر بـ MAC لحظر أي جهاز غريب أو افتح قائمة الحظر بالداخل.", style = MaterialTheme.typography.bodySmall)
+                            Text("اسحب قائمة الراوتر بأسماء الأجهزة وMAC لحظر أي جهاز غريب أو افتح قائمة الحظر بالداخل.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -652,7 +683,9 @@ private fun DevicesTab(
         }
 
         items(filteredDevices, key = { it.ip }) { d ->
-            val resolvedMac = d.mac.ifBlank { macByIp[d.ip].orEmpty() }
+            val liveMatch = liveByIp[d.ip]
+            val resolvedMac = d.mac.ifBlank { liveMatch?.mac.orEmpty() }
+            val resolvedName = d.nickname.ifBlank { liveMatch?.hostName.orEmpty().ifBlank { d.displayName } }
             val isBlocked = resolvedMac.isNotBlank() && blockedMacs.contains(resolvedMac.uppercase())
             val isBusy = busyMac == resolvedMac
 
@@ -688,7 +721,7 @@ private fun DevicesTab(
                     }
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(d.displayName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                        Text(resolvedName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Text(
                                 d.ip + (if (resolvedMac.isNotBlank()) " • $resolvedMac" else "") + " • ${d.latencyMs}ms",
@@ -720,7 +753,7 @@ private fun DevicesTab(
                     }
                     IconButton(onClick = {
                         editingDevice = d
-                        renameText = d.nickname
+                        renameText = d.nickname.ifBlank { liveMatch?.hostName.orEmpty() }
                     }) {
                         Icon(Icons.Rounded.Edit, contentDescription = "تسمية")
                     }
@@ -739,7 +772,7 @@ private fun DevicesTab(
                     if (resolvedMac.isNotBlank()) {
                         if (isBlocked) {
                             Button(
-                                onClick = { onRequestUnblock(resolvedMac, d.displayName, d.ip) },
+                                onClick = { onRequestUnblock(resolvedMac, resolvedName, d.ip) },
                                 enabled = !isBusy,
                                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.Emerald),
                                 modifier = Modifier.fillMaxWidth()
@@ -750,7 +783,7 @@ private fun DevicesTab(
                             }
                         } else {
                             Button(
-                                onClick = { onRequestBlock(resolvedMac, d.displayName, d.ip) },
+                                onClick = { onRequestBlock(resolvedMac, resolvedName, d.ip) },
                                 enabled = !isBusy,
                                 colors = ButtonDefaults.buttonColors(containerColor = AppColors.Rose),
                                 modifier = Modifier.fillMaxWidth()
@@ -768,7 +801,7 @@ private fun DevicesTab(
                         ) {
                             Icon(Icons.Rounded.Sync, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("اسحب MAC من الراوتر لتفعيل الحظر")
+                            Text("اسحب الأسماء وMAC من الراوتر")
                         }
                     }
                 }
@@ -831,7 +864,7 @@ private fun BlocklistTab(
                 Text("قائمة الحظر والاستعادة (فك الحظر)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "إدارة كل الأجهزة المحظورة من مكان واحد داخل التطبيق، مع إمكانية سحب القائمة الحالية من الراوتر أو الاستعادة بضغطة واحدة.",
+                    "إدارة كل الأجهزة المحظورة من داخل التطبيق، مع سحب القائمة من الراوتر أو الحظر والاستعادة بضغطة واحدة.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
