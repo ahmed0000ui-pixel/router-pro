@@ -7,6 +7,7 @@ interface RouterDriver {
     val label: String
     val tipArabic: String
     fun actionPath(action: RouterAction): String
+    fun candidatePaths(action: RouterAction): List<String> = listOf(actionPath(action))
     fun autofillJs(user: String, pass: String): String
 }
 
@@ -65,6 +66,7 @@ private fun baseAutofillJs(
 object HuaweiDriver : RouterDriver {
     override val label = "مشغّل Huawei"
     override val tipArabic = "يدعم DG8045 / DN8245V / DN8245X6 / HG630 عبر صفحة الراوتر المدمجة مع ملء تلقائي."
+
     override fun actionPath(action: RouterAction): String = when (action) {
         RouterAction.HOME -> "/"
         RouterAction.WIFI -> "/html/bbsp/wlan/wlansettings.asp"
@@ -77,6 +79,32 @@ object HuaweiDriver : RouterDriver {
         RouterAction.REBOOT -> "/html/ssmp/reset/reset.asp"
         RouterAction.FACTORY_RESET -> "/html/ssmp/restore/restore.asp"
     }
+
+    override fun candidatePaths(action: RouterAction): List<String> = when (action) {
+        RouterAction.WIFI -> listOf(
+            "/html/bbsp/wlan/wlansettings.asp",
+            "/html/amp/wlanbasic/WlanBasic.asp",
+            "/html/amp/wlanbasic/simplewificfg.asp"
+        )
+        RouterAction.DEVICES -> listOf(
+            "/html/bbsp/userdevinfo/userdevinfo.asp",
+            "/html/bbsp/userdevinfo/netapp.asp"
+        )
+        RouterAction.MAC_FILTER -> listOf(
+            "/html/bbsp/wlanmacfilter/wlanmacfilter.asp",
+            "/html/bbsp/macfilter/macfilter.asp"
+        )
+        RouterAction.DSL_INFO -> listOf(
+            "/html/amp/dslinfo/dslinfo.asp",
+            "/html/bbsp/waninfo/waninfo.asp"
+        )
+        RouterAction.REBOOT -> listOf(
+            "/html/ssmp/reset/reset.asp",
+            "/html/ssmp/reboot/reboot.asp"
+        )
+        else -> listOf(actionPath(action))
+    }
+
     override fun autofillJs(user: String, pass: String): String =
         baseAutofillJs(user, pass, listOf("#txt_Username", "#Username"), listOf("#txt_Password", "#Password"))
 }
