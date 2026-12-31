@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Security
@@ -147,6 +148,14 @@ fun ToolsAndAccountScreen(
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (aPass.isBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "ملاحظة: كلمة مرور صفحة الراوتر مكتوبة على ظهر الراوتر — حفظها هنا يفعّل الملء التلقائي.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AppColors.Amber
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 Button(onClick = {
                     onSaveAdmin(aUser, aPass, aGw)
@@ -169,7 +178,7 @@ fun ToolsAndAccountScreen(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("WE", "Orange", "Vodafone", "Etisalat").forEach { company ->
+                    listOf("WE", "Orange", "Vodafone", "e&").forEach { company ->
                         FilterChip(selected = isp == company, onClick = { isp = company }, label = { Text(company) })
                     }
                 }
@@ -249,13 +258,33 @@ fun ToolsAndAccountScreen(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                Button(onClick = {
-                    val t = totalGb.replace(",", ".").toDoubleOrNull() ?: 140.0
-                    val u = usedGb.replace(",", ".").toDoubleOrNull() ?: 0.0
-                    val d = renewDay.toIntOrNull()?.coerceIn(1, 28) ?: 1
-                    onSaveQuota(QuotaConfig(planName.trim().ifBlank { "الباقة الشهرية" }, t, u, d))
-                    Toast.makeText(context, "تم تحديث الباقة", Toast.LENGTH_SHORT).show()
-                }, modifier = Modifier.fillMaxWidth()) { Text("تحديث الاستهلاك") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        val t = (totalGb.replace(",", ".").toDoubleOrNull() ?: quota.totalGb).coerceAtLeast(1.0)
+                        val u = (usedGb.replace(",", ".").toDoubleOrNull() ?: quota.usedGb).coerceIn(0.0, t)
+                        val d = (renewDay.filter { it.isDigit() }.toIntOrNull() ?: quota.renewalDay).coerceIn(1, 31)
+                        onSaveQuota(
+                            quota.copy(
+                                planName = planName.trim().ifBlank { "الباقة الشهرية" },
+                                totalGb = t,
+                                usedGb = u,
+                                renewalDay = d
+                            )
+                        )
+                        Toast.makeText(context, "تم تحديث الباقة مع حفظ بيانات المزامنة", Toast.LENGTH_SHORT).show()
+                    }, modifier = Modifier.weight(1f)) {
+                        Text("تحديث الاستهلاك")
+                    }
+                    OutlinedButton(onClick = {
+                        usedGb = "0"
+                        onSaveQuota(quota.copy(usedGb = 0.0))
+                        Toast.makeText(context, "تم تصفير عداد الاستهلاك لشهر جديد", Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("تصفير")
+                    }
+                }
             }
         }
 
