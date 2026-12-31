@@ -1,5 +1,6 @@
 package com.ahmed.routerpro.net
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.ahmed.routerpro.model.ConnectedDevice
@@ -22,6 +23,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -97,21 +99,66 @@ object NetworkTools {
         return map
     }
 
+    /**
+     * النسخة المتوافقة مع MainActivity الحالي بدون أي تعديل فيه.
+     */
     suspend fun scanLanDevices(
         gatewayIp: String,
         nicknames: Map<String, String>,
         knownIds: Set<String>,
         onProgress: (Float) -> Unit
+    ): List<ConnectedDevice> = scanLanDevicesInternal(
+        context = null,
+        gatewayIp = gatewayIp,
+        nicknames = nicknames,
+        knownIds = knownIds,
+        onProgress = onProgress
+    )
+
+    /**
+     * نسخة إضافية تقبل Context لتفعيل MulticastLock على كل الهواتف عند استدعائها لاحقاً.
+     */
+    suspend fun scanLanDevices(
+        context: Context,
+        gatewayIp: String,
+        nicknames: Map<String, String>,
+        knownIds: Set<String>,
+        onProgress: (Float) -> Unit
+    ): List<ConnectedDevice> {
+        UniversalDeviceResolver.bindContext(context)
+        return scanLanDevicesInternal(
+            context = context,
+            gatewayIp = gatewayIp,
+            nicknames = nicknames,
+            knownIds = knownIds,
+            onProgress = onProgress
+        )
+    }
+
+    private suspend fun scanLanDevicesInternal(
+        context: Context?,
+        gatewayIp: String,
+        nicknames: Map<String, String>,
+        knownIds: Set<String>,
+        onProgress: (Float) -> Unit
     ): List<ConnectedDevice> = withContext(Dispatchers.IO) {
-        val parts = gatewayIp.split(".")
+        val cleanGateway = gatewayIp.trim()
+        val parts = cleanGateway.split(".")
         if (parts.size != 4) return@withContext emptyList()
         val prefix = "${parts[0]}.${parts[1]}.${parts[2]}."
-        val arp = readArpTableSafely()
-        val sem = Semaphore(28)
-        val done = AtomicInteger(0)
-        val probePorts = intArrayOf(80, 443, 62078, 5555, 53)
 
-        val found = coroutineScope {
+        val arp = readArpTableSafely()
+        val sem = Semaphore(40)
+        val done = AtomicInteger(0)
+        val probePorts = intArrayOf(80, 443, 62078, 5555, 445, 8008, 53)
+
+        val aliveLatencies = ConcurrentHashMap<String, Int>()
+        val canonicalHosts = ConcurrentHashMap<String, String>()
+
+        val (ssdpMap, mdnsMap) = coroutineScope {
+            val ssdpDeferred = async { UniversalDeviceResolver.discoverSsdpDevices(timeoutMs = 2400) }
+            val mdnsDeferred = async { UniversalDeviceResolver.discoverMdnsBroadcast(context, timeoutMs = 2200) }
+
             (1..254).map { lastOctet ->
                 async(Dispatchers.IO) {
                     val ip = "$prefix$lastOctet"
@@ -119,17 +166,17 @@ object NetworkTools {
                         sem.withPermit {
                             val start = System.currentTimeMillis()
                             var alive = false
-                            if (ip == gatewayIp) {
+                            if (ip == cleanGateway) {
                                 alive = true
                             } else {
                                 alive = runCatching {
-                                    InetAddress.getByName(ip).isReachable(260)
+                                    InetAddress.getByName(ip).isReachable(240)
                                 }.getOrDefault(false)
                                 if (!alive) {
                                     for (port in probePorts) {
                                         val ok = runCatching {
                                             Socket().use { s ->
-                                                s.connect(InetSocketAddress(ip, port), 140)
+                                                s.connect(InetSocketAddress(ip, port), 110)
                                             }
                                             true
                                         }.getOrDefault(false)
@@ -142,32 +189,76 @@ object NetworkTools {
                             }
                             if (alive) {
                                 val latency = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
+                                aliveLatencies[ip] = latency
                                 val host = runCatching {
                                     InetAddress.getByName(ip).canonicalHostName
                                 }.getOrDefault(ip)
-                                val mac = arp[ip].orEmpty()
-                                val key = mac.ifBlank { ip }
-                                ConnectedDevice(
-                                    ip = ip,
-                                    hostName = host,
-                                    mac = mac,
-                                    nickname = nicknames[key] ?: nicknames[ip].orEmpty(),
-                                    isKnown = ip == gatewayIp || key in knownIds || ip in knownIds,
-                                    isRouter = ip == gatewayIp,
-                                    latencyMs = latency
-                                )
-                            } else null
+                                canonicalHosts[ip] = host
+                            }
                         }
                     } finally {
-                        onProgress(done.incrementAndGet() / 254f)
+                        onProgress((done.incrementAndGet() / 254f) * 0.78f)
                     }
                 }
-            }.awaitAll().filterNotNull()
+            }.awaitAll()
+
+            ssdpDeferred.await() to mdnsDeferred.await()
         }
 
-        found.sortedWith(compareByDescending<ConnectedDevice> { it.isRouter }.thenBy { it.isKnown }.thenBy {
-            it.ip.substringAfterLast(".").toIntOrNull() ?: 999
-        })
+        // دمج الأجهزة اللي ردت على SSDP أو mDNS أو ARP حتى لو قافلة الـ Ping
+        aliveLatencies.putIfAbsent(cleanGateway, 1)
+        ssdpMap.keys.filter { it.startsWith(prefix) }.forEach { aliveLatencies.putIfAbsent(it, 15) }
+        mdnsMap.keys.filter { it.startsWith(prefix) }.forEach { aliveLatencies.putIfAbsent(it, 15) }
+        arp.keys.filter { it.startsWith(prefix) }.forEach { aliveLatencies.putIfAbsent(it, 20) }
+
+        val aliveIps = aliveLatencies.keys.toList()
+        onProgress(0.82f)
+
+        val resolvedMap = UniversalDeviceResolver.resolveAll(
+            context = context,
+            ips = aliveIps,
+            gatewayIp = cleanGateway,
+            preloadedSsdp = ssdpMap,
+            preloadedMdns = mdnsMap
+        )
+
+        val found = aliveIps.map { ip ->
+            val info = resolvedMap[ip]
+            val resolvedName = info?.bestName.orEmpty().trim()
+            val canonicalRaw = canonicalHosts[ip].orEmpty()
+            val rdnsFallback = if (canonicalRaw.isNotBlank() && canonicalRaw != ip) {
+                UniversalDeviceResolver.cleanHostName(canonicalRaw)
+            } else ""
+
+            val finalHostName = when {
+                resolvedName.isNotBlank() && resolvedName != ip && resolvedName != "جهاز متصل" -> resolvedName
+                rdnsFallback.isNotBlank() -> rdnsFallback
+                info?.manufacturer?.isNotBlank() == true -> info.manufacturer
+                ip == cleanGateway -> "الراوتر الرئيسي"
+                resolvedName.isNotBlank() && resolvedName != ip -> resolvedName
+                else -> "جهاز متصل"
+            }
+
+            val mac = arp[ip].orEmpty()
+            val key = mac.ifBlank { ip }
+            ConnectedDevice(
+                ip = ip,
+                hostName = finalHostName,
+                mac = mac,
+                nickname = nicknames[key] ?: nicknames[ip].orEmpty(),
+                isKnown = ip == cleanGateway || key in knownIds || ip in knownIds,
+                isRouter = ip == cleanGateway,
+                latencyMs = aliveLatencies[ip] ?: 1
+            )
+        }
+
+        onProgress(1f)
+
+        found.sortedWith(
+            compareByDescending<ConnectedDevice> { it.isRouter }
+                .thenBy { it.isKnown }
+                .thenBy { it.ip.substringAfterLast(".").toIntOrNull() ?: 999 }
+        )
     }
 
     suspend fun pingTarget(target: PingTarget): PingResult = withContext(Dispatchers.IO) {
