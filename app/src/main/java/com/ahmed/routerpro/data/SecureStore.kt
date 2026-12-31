@@ -150,7 +150,10 @@ class SecureStore(context: Context) {
                 planName = o.optString("planName", "باقة 140 جيجا"),
                 totalGb = o.optDouble("totalGb", 140.0),
                 usedGb = o.optDouble("usedGb", 0.0),
-                renewalDay = o.optInt("renewalDay", 1).coerceIn(1, 28)
+                renewalDay = o.optInt("renewalDay", 1).coerceIn(1, 31),
+                isp = o.optString("isp", "WE"),
+                lastSyncedAt = o.optLong("lastSyncedAt", 0L),
+                renewalDateText = o.optString("renewalDateText", "")
             )
         }.getOrDefault(QuotaConfig())
     }
@@ -160,7 +163,10 @@ class SecureStore(context: Context) {
             .put("planName", cfg.planName)
             .put("totalGb", cfg.totalGb)
             .put("usedGb", cfg.usedGb)
-            .put("renewalDay", cfg.renewalDay.coerceIn(1, 28))
+            .put("renewalDay", cfg.renewalDay.coerceIn(1, 31))
+            .put("isp", cfg.isp)
+            .put("lastSyncedAt", cfg.lastSyncedAt)
+            .put("renewalDateText", cfg.renewalDateText)
         prefs.edit().putString("quota_cfg", o.toString()).apply()
     }
 
