@@ -1,5 +1,12 @@
 package com.ahmed.routerpro.model
 
+object AppSupport {
+    // حط رقم الواتساب بتاعك بكود الدولة (مصر: 20) بدون + أو مسافات أو أصفار زايدة
+    // مثال: "201012345678"
+    const val WHATSAPP_NUMBER = "2010XXXXXXXX"
+    const val DEFAULT_MESSAGE = "مرحباً، أحتاج دعم فني بخصوص تطبيق راوتر برو"
+}
+
 enum class RouterBrand(val label: String) {
     HUAWEI("Huawei"),
     ZTE("ZTE"),
@@ -26,12 +33,15 @@ enum class RouterAction(val title: String) {
 
 data class RouterInfo(
     val gatewayIp: String = "192.168.1.1",
+    val baseUrl: String = "http://192.168.1.1",
+    val protocol: String = "HTTP",
     val brand: RouterBrand = RouterBrand.UNKNOWN,
     val modelName: String = "جاري الكشف...",
     val pageTitle: String = "",
     val serverHeader: String = "",
     val isReachable: Boolean = false,
-    val ssidHint: String = "الشبكة المحلية"
+    val ssidHint: String = "الشبكة المحلية",
+    val statusNote: String = ""
 )
 
 data class ConnectedDevice(
