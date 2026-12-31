@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.OpenInBrowser
@@ -39,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,6 +93,17 @@ fun RouterWebViewScreen(
             currentUrl = url
             authAttempted = false
             webViewRef?.loadUrl(url)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                CookieManager.getInstance().flush()
+                webViewRef?.stopLoading()
+                webViewRef?.destroy()
+                webViewRef = null
+            }
         }
     }
 
@@ -172,6 +185,16 @@ fun RouterWebViewScreen(
                         label = { Text("ملء الدخول تلقائياً") },
                         leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, null, Modifier.size(16.dp)) }
                     )
+                    if (adminPass.isNotBlank()) {
+                        AssistChip(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(adminPass))
+                                Toast.makeText(context, "تم نسخ كلمة مرور الراوتر", Toast.LENGTH_SHORT).show()
+                            },
+                            label = { Text("نسخ الباسورد") },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp)) }
+                        )
+                    }
                     AssistChip(
                         onClick = {
                             clipboard.setText(AnnotatedString("${pppoe.username} / ${pppoe.password}"))
@@ -190,6 +213,10 @@ fun RouterWebViewScreen(
                     AssistChip(
                         onClick = { webViewRef?.loadUrl("$base${driver.actionPath(RouterAction.DSL_INFO)}") },
                         label = { Text("بيانات الخط") }
+                    )
+                    AssistChip(
+                        onClick = { webViewRef?.loadUrl("$base${driver.actionPath(RouterAction.REBOOT)}") },
+                        label = { Text("إعادة التشغيل") }
                     )
                 }
             }
