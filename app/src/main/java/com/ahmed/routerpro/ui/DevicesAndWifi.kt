@@ -23,13 +23,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Sync
@@ -82,12 +86,21 @@ import com.ahmed.routerpro.model.RouterAction
 import com.ahmed.routerpro.model.RouterInfo
 import com.ahmed.routerpro.model.WifiConfig
 import com.ahmed.routerpro.net.AutomationResult
+import com.ahmed.routerpro.net.BlockedDeviceEntry
+import com.ahmed.routerpro.net.BlockedDevicesStore
 import com.ahmed.routerpro.net.NetworkTools
 import com.ahmed.routerpro.net.RouterAutomationEngine
 import com.ahmed.routerpro.net.RouterLiveDevice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class MacConfirmRequest(
+    val mac: String,
+    val name: String,
+    val ip: String,
+    val block: Boolean
+)
 
 @Composable
 fun DevicesAndWifiScreen(
@@ -106,6 +119,154 @@ fun DevicesAndWifiScreen(
     adminUser: String = "",
     adminPass: String = ""
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var blockedList by remember { mutableStateOf<List<BlockedDeviceEntry>>(emptyList()) }
+    var liveDevices by remember { mutableStateOf<List<RouterLiveDevice>>(emptyList()) }
+    var isPullingLive by remember { mutableStateOf(false) }
+    var isSyncingBlocked by remember { mutableStateOf(false) }
+    var busyMac by remember { mutableStateOf<String?>(null) }
+    var statusMessage by remember { mutableStateOf("") }
+    var statusIsError by remember { mutableStateOf(false) }
+    var debugReport by remember { mutableStateOf("") }
+    var confirmRequest by remember { mutableStateOf<MacConfirmRequest?>(null) }
+
+    LaunchedEffect(Unit) {
+        blockedList = BlockedDevicesStore.load(context)
+    }
+
+    fun pullLiveDevices() {
+        val info = routerInfo ?: return
+        if (isPullingLive) return
+        scope.launch {
+            isPullingLive = true
+            statusIsError = false
+            debugReport = ""
+            statusMessage = "جاري الدخول للراوتر وسحب الأجهزة المتصلة..."
+            when (val res = RouterAutomationEngine.readConnectedDevices(context, info, adminUser, adminPass)) {
+                is AutomationResult.Success -> {
+                    liveDevices = res.data
+                    statusMessage = res.message
+                    statusIsError = false
+                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                }
+                is AutomationResult.NeedsManualAction -> {
+                    statusMessage = res.message
+                    statusIsError = true
+                    debugReport = res.debugInfo
+                }
+                is AutomationResult.NeedsAuth -> {
+                    statusMessage = res.message
+                    statusIsError = true
+                    debugReport = res.debugInfo
+                }
+                is AutomationResult.Failed -> {
+                    statusMessage = res.message
+                    statusIsError = true
+                    debugReport = res.debugInfo
+                }
+            }
+            isPullingLive = false
+        }
+    }
+
+    fun syncBlockedFromRouter() {
+        val info = routerInfo ?: return
+        if (isSyncingBlocked) return
+        scope.launch {
+            isSyncingBlocked = true
+            statusIsError = false
+            debugReport = ""
+            statusMessage = "جاري سحب قائمة الحظر من الراوتر..."
+            when (val res = RouterAutomationEngine.readBlockedMacs(context, info, adminUser, adminPass)) {
+                is AutomationResult.Success -> {
+                    BlockedDevicesStore.mergeFromRouter(context, res.data)
+                    blockedList = BlockedDevicesStore.load(context)
+                    statusMessage = res.message
+                    statusIsError = false
+                    Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                }
+                is AutomationResult.NeedsManualAction -> {
+                    statusMessage = res.message
+                    statusIsError = true
+                    debugReport = res.debugInfo
+                }
+                is AutomationResult.NeedsAuth -> {
+                    statusMessage = res.message
+                    statusIsError = true
+                    debugReport = res.debugInfo
+                }
+                is AutomationResult.Failed -> {
+                    statusMessage = res.message
+                    statusIsError = true
+                    debugReport = res.debugInfo
+                }
+            }
+            isSyncingBlocked = false
+        }
+    }
+
+    fun executeMacAction(req: MacConfirmRequest) {
+        val info = routerInfo ?: return
+        scope.launch {
+            busyMac = req.mac
+            statusIsError = false
+            debugReport = ""
+            statusMessage = if (req.block) "جاري حظر ${req.mac} في الراوتر..." else "جاري فك حظر ${req.mac} في الراوتر..."
+            val res = RouterAutomationEngine.setMacBlock(context, info, adminUser, adminPass, req.mac, req.block)
+            when (res) {
+                is AutomationResult.Success -> {
+                    if (req.block) {
+                        BlockedDevicesStore.saveBlock(
+                            context,
+                            BlockedDeviceEntry(
+                                mac = req.mac,
+                                name = req.name,
+                                ip = req.ip,
+                                syncedToRouter = true
+                            )
+                        )
+                    } else {
+                        BlockedDevicesStore.removeBlock(context, req.mac)
+                    }
+                    blockedList = BlockedDevicesStore.load(context)
+                    statusMessage = res.message
+                    statusIsError = false
+                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                }
+                is AutomationResult.NeedsManualAction -> {
+                    if (req.block) {
+                        BlockedDevicesStore.saveBlock(
+                            context,
+                            BlockedDeviceEntry(
+                                mac = req.mac,
+                                name = req.name,
+                                ip = req.ip,
+                                syncedToRouter = false
+                            )
+                        )
+                        blockedList = BlockedDevicesStore.load(context)
+                    }
+                    statusMessage = res.message + (if (req.block) " تم حفظ الجهاز في قائمة الحظر لتعيد المحاولة." else "")
+                    statusIsError = true
+                    debugReport = res.debugInfo
+                }
+                is AutomationResult.NeedsAuth -> {
+                    statusMessage = res.message
+                    statusIsError = true
+                    debugReport = res.debugInfo
+                }
+                is AutomationResult.Failed -> {
+                    statusMessage = res.message
+                    statusIsError = true
+                    debugReport = res.debugInfo
+                }
+            }
+            busyMac = null
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -117,39 +278,166 @@ fun DevicesAndWifiScreen(
             FilterChip(
                 selected = subTab == 0,
                 onClick = { onSubTabChange(0) },
-                label = { Text("الأجهزة المتصلة (${devices.size})") },
-                leadingIcon = { Icon(Icons.Rounded.Devices, null, Modifier.size(18.dp)) }
+                label = { Text("الأجهزة (${maxOf(devices.size, liveDevices.size)})") },
+                leadingIcon = { Icon(Icons.Rounded.Devices, null, Modifier.size(17.dp)) }
+            )
+            FilterChip(
+                selected = subTab == 2,
+                onClick = { onSubTabChange(2) },
+                label = { Text("قائمة الحظر (${blockedList.size})") },
+                leadingIcon = { Icon(Icons.Rounded.Block, null, Modifier.size(17.dp)) }
             )
             FilterChip(
                 selected = subTab == 1,
                 onClick = { onSubTabChange(1) },
                 label = { Text("الواي فاي و QR") },
-                leadingIcon = { Icon(Icons.Rounded.QrCode2, null, Modifier.size(18.dp)) }
+                leadingIcon = { Icon(Icons.Rounded.QrCode2, null, Modifier.size(17.dp)) }
             )
         }
 
-        if (subTab == 0) {
-            DevicesTab(
-                devices = devices,
-                isScanning = isScanning,
-                scanProgress = scanProgress,
-                routerInfo = routerInfo,
-                adminUser = adminUser,
-                adminPass = adminPass,
-                onScanDevices = onScanDevices,
-                onRenameDevice = onRenameDevice,
-                onToggleTrust = onToggleTrust,
-                onOpenRouterAction = onOpenRouterAction
-            )
-        } else {
-            WifiAndQrTab(
+        when (subTab) {
+            1 -> WifiAndQrTab(
                 wifiConfig = wifiConfig,
                 routerInfo = routerInfo,
                 adminUser = adminUser,
                 adminPass = adminPass,
                 onSaveWifiConfig = onSaveWifiConfig,
-                onApplyInRouter = { onOpenRouterAction(RouterAction.WIFI) }
+                onOpenRouterWifiManual = { onOpenRouterAction(RouterAction.WIFI) }
             )
+            2 -> BlocklistTab(
+                blockedList = blockedList,
+                busyMac = busyMac,
+                isSyncing = isSyncingBlocked,
+                statusMessage = statusMessage,
+                statusIsError = statusIsError,
+                debugReport = debugReport,
+                onSyncFromRouter = { syncBlockedFromRouter() },
+                onRequestBlock = { mac, name, ip ->
+                    confirmRequest = MacConfirmRequest(mac, name, ip, block = true)
+                },
+                onRequestUnblock = { entry ->
+                    confirmRequest = MacConfirmRequest(entry.mac, entry.name, entry.ip, block = false)
+                },
+                onRemoveLocalOnly = { mac ->
+                    BlockedDevicesStore.removeBlock(context, mac)
+                    blockedList = BlockedDevicesStore.load(context)
+                    Toast.makeText(context, "تمت إزالة الجهاز من القائمة المحلية", Toast.LENGTH_SHORT).show()
+                },
+                onOpenMacFilterManual = { onOpenRouterAction(RouterAction.MAC_FILTER) }
+            )
+            else -> DevicesTab(
+                devices = devices,
+                liveDevices = liveDevices,
+                blockedMacs = blockedList.map { it.mac }.toSet(),
+                isScanning = isScanning,
+                isPullingLive = isPullingLive,
+                busyMac = busyMac,
+                scanProgress = scanProgress,
+                statusMessage = statusMessage,
+                statusIsError = statusIsError,
+                debugReport = debugReport,
+                onScanDevices = onScanDevices,
+                onPullLiveDevices = { pullLiveDevices() },
+                onRenameDevice = onRenameDevice,
+                onToggleTrust = onToggleTrust,
+                onRequestBlock = { mac, name, ip ->
+                    confirmRequest = MacConfirmRequest(mac, name, ip, block = true)
+                },
+                onRequestUnblock = { mac, name, ip ->
+                    confirmRequest = MacConfirmRequest(mac, name, ip, block = false)
+                },
+                onOpenBlocklistTab = { onSubTabChange(2) },
+                onOpenDevicesManual = { onOpenRouterAction(RouterAction.DEVICES) }
+            )
+        }
+    }
+
+    confirmRequest?.let { req ->
+        AlertDialog(
+            onDismissRequest = { confirmRequest = null },
+            title = { Text(if (req.block) "تأكيد حظر الجهاز" else "تأكيد الاستعادة / فك الحظر") },
+            text = {
+                Text(
+                    if (req.block) "سيتم إرسال أمر حظر الجهاز (${req.name.ifBlank { req.mac }}) بعنـوان MAC: ${req.mac} داخل الراوتر وحفظه في قائمة الحظر."
+                    else "سيتم إرسال أمر فك الحظر واستعادة اتصال الجهاز (${req.name.ifBlank { req.mac }}) بعنـوان MAC: ${req.mac}."
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = if (req.block) AppColors.Rose else AppColors.Emerald),
+                    onClick = {
+                        confirmRequest = null
+                        executeMacAction(req)
+                    }
+                ) { Text(if (req.block) "حظر الآن" else "استعادة الآن") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRequest = null }) { Text("إلغاء") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun InAppDiagnosticCard(
+    statusMessage: String,
+    statusIsError: Boolean,
+    debugReport: String,
+    manualButtonLabel: String,
+    onManualClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    if (statusMessage.isBlank() && debugReport.isBlank()) return
+
+    val accent = if (statusIsError) AppColors.Amber else AppColors.Emerald
+    GlassCard(glowColor = accent) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                if (statusIsError) Icons.Rounded.BugReport else Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                statusMessage,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        if (debugReport.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    debugReport,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString("$statusMessage\n$debugReport"))
+                        Toast.makeText(context, "تم نسخ تقرير التشخيص", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("نسخ التشخيص")
+                }
+                TextButton(
+                    onClick = onManualClick,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.OpenInBrowser, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(manualButtonLabel)
+                }
+            }
         }
     }
 }
@@ -157,29 +445,34 @@ fun DevicesAndWifiScreen(
 @Composable
 private fun DevicesTab(
     devices: List<ConnectedDevice>,
+    liveDevices: List<RouterLiveDevice>,
+    blockedMacs: Set<String>,
     isScanning: Boolean,
+    isPullingLive: Boolean,
+    busyMac: String?,
     scanProgress: Float,
-    routerInfo: RouterInfo?,
-    adminUser: String,
-    adminPass: String,
+    statusMessage: String,
+    statusIsError: Boolean,
+    debugReport: String,
     onScanDevices: () -> Unit,
+    onPullLiveDevices: () -> Unit,
     onRenameDevice: (String, String) -> Unit,
     onToggleTrust: (String, Boolean) -> Unit,
-    onOpenRouterAction: (RouterAction) -> Unit
+    onRequestBlock: (String, String, String) -> Unit,
+    onRequestUnblock: (String, String, String) -> Unit,
+    onOpenBlocklistTab: () -> Unit,
+    onOpenDevicesManual: () -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
 
     var editingDevice by remember { mutableStateOf<ConnectedDevice?>(null) }
     var renameText by remember { mutableStateOf("") }
-    var filterMode by remember { mutableIntStateOf(0) } // 0: الكل, 1: جديد, 2: موثوق
+    var filterMode by remember { mutableIntStateOf(0) }
 
-    var isPullingLive by remember { mutableStateOf(false) }
-    var liveDevices by remember { mutableStateOf<List<RouterLiveDevice>>(emptyList()) }
-    var liveStatus by remember { mutableStateOf("") }
-    var busyMac by remember { mutableStateOf<String?>(null) }
-    var confirmMacAction by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val macByIp = remember(liveDevices) {
+        liveDevices.filter { it.ip.isNotBlank() && it.mac.isNotBlank() }.associate { it.ip to it.mac }
+    }
 
     val intruders = devices.count { !it.isRouter && !it.isKnown }
     val trustedCount = devices.count { !it.isRouter && it.isKnown }
@@ -199,67 +492,37 @@ private fun DevicesTab(
     ) {
         item {
             ModernCard {
-                Text("فحص الأجهزة على الشبكة", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                Text("الأجهزة المتصلة والتحكم الفعلي", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "يكتشف الأجهزة النشطة على الواي فاي المحلي، أو اسحب القائمة الحقيقية بعناوين MAC من الراوتر مباشرة لتنفيذ الحظر الفعلي.",
+                    "اسحب الأجهزة بعناوين MAC من الراوتر لتفعيل الحظر والاستعادة مباشرة من داخل التطبيق بدون ما تخرج لصفحة الراوتر.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(10.dp))
-                Button(onClick = onScanDevices, enabled = !isScanning, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Rounded.Lan, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (isScanning) "جاري الفحص..." else "ابدأ الفحص المحلي")
-                }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        val info = routerInfo
-                        if (info == null) {
-                            Toast.makeText(context, "افتح صفحة الأجهزة بالراوتر — اربط routerInfo للتنفيذ التلقائي", Toast.LENGTH_LONG).show()
-                            onOpenRouterAction(RouterAction.DEVICES)
-                            return@OutlinedButton
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = onPullLiveDevices,
+                        enabled = !isPullingLive,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (isPullingLive) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        } else {
+                            Icon(Icons.Rounded.Sync, null, Modifier.size(17.dp))
                         }
-                        scope.launch {
-                            isPullingLive = true
-                            liveStatus = "جاري الدخول للراوتر وسحب الأجهزة بـ MAC..."
-                            when (val res = RouterAutomationEngine.readConnectedDevices(context, info, adminUser, adminPass)) {
-                                is AutomationResult.Success -> {
-                                    liveDevices = res.data
-                                    liveStatus = res.message
-                                }
-                                is AutomationResult.NeedsManualAction -> {
-                                    liveStatus = res.message
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                    onOpenRouterAction(res.action)
-                                }
-                                is AutomationResult.NeedsAuth -> {
-                                    liveStatus = res.message
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                }
-                                is AutomationResult.Failed -> {
-                                    liveStatus = res.message
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                }
-                            }
-                            isPullingLive = false
-                        }
-                    },
-                    enabled = !isPullingLive,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (isPullingLive) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Rounded.Sync, null, Modifier.size(18.dp), tint = AppColors.Emerald)
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (isPullingLive) "جاري السحب..." else "سحب من الراوتر")
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (isPullingLive) "جاري السحب من الراوتر..." else "سحب الأجهزة بـ MAC من الراوتر")
-                }
-                if (liveStatus.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(liveStatus, style = MaterialTheme.typography.labelSmall, color = AppColors.Cyan)
+                    OutlinedButton(
+                        onClick = onScanDevices,
+                        enabled = !isScanning,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Lan, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(if (isScanning) "جاري الفحص..." else "فحص محلي")
+                    }
                 }
                 if (isScanning) {
                     Spacer(Modifier.height(8.dp))
@@ -271,13 +534,26 @@ private fun DevicesTab(
             }
         }
 
+        if (statusMessage.isNotBlank() || debugReport.isNotBlank()) {
+            item {
+                InAppDiagnosticCard(
+                    statusMessage = statusMessage,
+                    statusIsError = statusIsError,
+                    debugReport = debugReport,
+                    manualButtonLabel = "فتح يدوياً",
+                    onManualClick = onOpenDevicesManual
+                )
+            }
+        }
+
         if (liveDevices.isNotEmpty()) {
             item {
-                SectionHeader("أجهزة الراوتر الفعلية (MAC)", "اضغط حظر فعلي أو فك الحظر مباشرة")
+                SectionHeader("الأجهزة الفعلية من الراوتر (${liveDevices.size})", "حظر أو استعادة فورية بـ MAC")
             }
             items(liveDevices, key = { it.mac }) { ld ->
+                val isBlocked = blockedMacs.contains(ld.mac)
                 val isBusy = busyMac == ld.mac
-                GlassCard(glowColor = AppColors.Emerald) {
+                GlassCard(glowColor = if (isBlocked) AppColors.Rose else AppColors.Emerald) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -291,6 +567,10 @@ private fun DevicesTab(
                                     color = AppColors.Cyan
                                 )
                             }
+                            if (isBlocked) {
+                                Spacer(Modifier.height(4.dp))
+                                StatusPill("موجود في قائمة الحظر", AppColors.Rose)
+                            }
                         }
                         IconButton(onClick = {
                             clipboard.setText(AnnotatedString(ld.mac))
@@ -301,28 +581,36 @@ private fun DevicesTab(
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { confirmMacAction = ld.mac to true },
-                            enabled = !isBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = AppColors.Rose),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (isBusy) {
-                                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                            } else {
-                                Icon(Icons.Rounded.Block, null, Modifier.size(16.dp))
+                        if (isBlocked) {
+                            Button(
+                                onClick = { onRequestUnblock(ld.mac, ld.hostName, ld.ip) },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Emerald),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (isBusy) {
+                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                                } else {
+                                    Icon(Icons.Rounded.Restore, null, Modifier.size(17.dp))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text("استعادة / فك الحظر")
                             }
-                            Spacer(Modifier.width(5.dp))
-                            Text("حظر فعلي")
-                        }
-                        OutlinedButton(
-                            onClick = { confirmMacAction = ld.mac to false },
-                            enabled = !isBusy,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.LockOpen, null, Modifier.size(16.dp), tint = AppColors.Emerald)
-                            Spacer(Modifier.width(5.dp))
-                            Text("فك الحظر")
+                        } else {
+                            Button(
+                                onClick = { onRequestBlock(ld.mac, ld.hostName, ld.ip) },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Rose),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (isBusy) {
+                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                                } else {
+                                    Icon(Icons.Rounded.Block, null, Modifier.size(17.dp))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text("حظر الجهاز من الراوتر")
+                            }
                         }
                     }
                 }
@@ -335,21 +623,9 @@ private fun DevicesTab(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterChip(
-                        selected = filterMode == 0,
-                        onClick = { filterMode = 0 },
-                        label = { Text("الكل (${devices.size})") }
-                    )
-                    FilterChip(
-                        selected = filterMode == 1,
-                        onClick = { filterMode = 1 },
-                        label = { Text("غير موثق ($intruders)") }
-                    )
-                    FilterChip(
-                        selected = filterMode == 2,
-                        onClick = { filterMode = 2 },
-                        label = { Text("موثوق ($trustedCount)") }
-                    )
+                    FilterChip(selected = filterMode == 0, onClick = { filterMode = 0 }, label = { Text("الكل (${devices.size})") })
+                    FilterChip(selected = filterMode == 1, onClick = { filterMode = 1 }, label = { Text("غير موثق ($intruders)") })
+                    FilterChip(selected = filterMode == 2, onClick = { filterMode = 2 }, label = { Text("موثوق ($trustedCount)") })
                 }
             }
         }
@@ -362,21 +638,24 @@ private fun DevicesTab(
                         Spacer(Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("تنبيه: يوجد $intruders جهاز غير موثق", fontWeight = FontWeight.Bold, color = AppColors.Amber)
-                            Text("يمكنك توثيق الجهاز لو يخصك أو سحب القائمة بـ MAC لحظره فعلياً.", style = MaterialTheme.typography.bodySmall)
+                            Text("اسحب قائمة الراوتر بـ MAC لحظر أي جهاز غريب أو افتح قائمة الحظر بالداخل.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = { onOpenRouterAction(RouterAction.MAC_FILTER) }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onOpenBlocklistTab, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Rounded.Block, null, Modifier.size(18.dp), tint = AppColors.Rose)
                         Spacer(Modifier.width(6.dp))
-                        Text("فتح حظر المتصلين بالراوتر", color = AppColors.Rose)
+                        Text("فتح قائمة الحظر داخل التطبيق", color = AppColors.Rose)
                     }
                 }
             }
         }
 
         items(filteredDevices, key = { it.ip }) { d ->
-            val canDirectBlock = !d.isRouter && d.mac.isNotBlank() && routerInfo != null
+            val resolvedMac = d.mac.ifBlank { macByIp[d.ip].orEmpty() }
+            val isBlocked = resolvedMac.isNotBlank() && blockedMacs.contains(resolvedMac.uppercase())
+            val isBusy = busyMac == resolvedMac
+
             ModernCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -389,8 +668,9 @@ private fun DevicesTab(
                             .background(
                                 when {
                                     d.isRouter -> AppColors.Emerald.copy(alpha = 0.16f)
+                                    isBlocked -> AppColors.Rose.copy(alpha = 0.18f)
                                     d.isKnown -> AppColors.Cyan.copy(alpha = 0.15f)
-                                    else -> AppColors.Rose.copy(alpha = 0.15f)
+                                    else -> AppColors.Amber.copy(alpha = 0.15f)
                                 }
                             ),
                         contentAlignment = Alignment.Center
@@ -400,8 +680,9 @@ private fun DevicesTab(
                             null,
                             tint = when {
                                 d.isRouter -> AppColors.Emerald
+                                isBlocked -> AppColors.Rose
                                 d.isKnown -> AppColors.Cyan
-                                else -> AppColors.Rose
+                                else -> AppColors.Amber
                             }
                         )
                     }
@@ -410,7 +691,7 @@ private fun DevicesTab(
                         Text(d.displayName, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Text(
-                                d.ip + (if (d.mac.isNotBlank()) " • ${d.mac}" else "") + " • ${d.latencyMs}ms",
+                                d.ip + (if (resolvedMac.isNotBlank()) " • $resolvedMac" else "") + " • ${d.latencyMs}ms",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -419,11 +700,13 @@ private fun DevicesTab(
                         StatusPill(
                             text = when {
                                 d.isRouter -> "راوتر"
+                                isBlocked -> "محظور"
                                 d.isKnown -> "موثوق"
                                 else -> "جهاز جديد"
                             },
                             color = when {
                                 d.isRouter -> AppColors.Emerald
+                                isBlocked -> AppColors.Rose
                                 d.isKnown -> AppColors.Cyan
                                 else -> AppColors.Amber
                             }
@@ -451,27 +734,41 @@ private fun DevicesTab(
                         }
                     }
                 }
-                if (canDirectBlock) {
+                if (!d.isRouter) {
                     Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { confirmMacAction = d.mac to true },
-                            enabled = busyMac != d.mac,
-                            colors = ButtonDefaults.buttonColors(containerColor = AppColors.Rose),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.Block, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("حظر من الراوتر")
+                    if (resolvedMac.isNotBlank()) {
+                        if (isBlocked) {
+                            Button(
+                                onClick = { onRequestUnblock(resolvedMac, d.displayName, d.ip) },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Emerald),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Restore, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("استعادة / فك الحظر")
+                            }
+                        } else {
+                            Button(
+                                onClick = { onRequestBlock(resolvedMac, d.displayName, d.ip) },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = AppColors.Rose),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Block, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("حظر من الراوتر")
+                            }
                         }
+                    } else {
                         OutlinedButton(
-                            onClick = { confirmMacAction = d.mac to false },
-                            enabled = busyMac != d.mac,
-                            modifier = Modifier.weight(1f)
+                            onClick = onPullLiveDevices,
+                            enabled = !isPullingLive,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.LockOpen, null, Modifier.size(16.dp), tint = AppColors.Emerald)
-                            Spacer(Modifier.width(4.dp))
-                            Text("فك الحظر")
+                            Icon(Icons.Rounded.Sync, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("اسحب MAC من الراوتر لتفعيل الحظر")
                         }
                     }
                 }
@@ -502,58 +799,194 @@ private fun DevicesTab(
             }
         )
     }
+}
 
-    confirmMacAction?.let { (mac, block) ->
-        AlertDialog(
-            onDismissRequest = { confirmMacAction = null },
-            title = { Text(if (block) "تأكيد حظر الجهاز" else "تأكيد فك الحظر") },
-            text = {
+@Composable
+private fun BlocklistTab(
+    blockedList: List<BlockedDeviceEntry>,
+    busyMac: String?,
+    isSyncing: Boolean,
+    statusMessage: String,
+    statusIsError: Boolean,
+    debugReport: String,
+    onSyncFromRouter: () -> Unit,
+    onRequestBlock: (String, String, String) -> Unit,
+    onRequestUnblock: (BlockedDeviceEntry) -> Unit,
+    onRemoveLocalOnly: (String) -> Unit,
+    onOpenMacFilterManual: () -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    var manualMac by remember { mutableStateOf("") }
+    var manualName by remember { mutableStateOf("") }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            ModernCard {
+                Text("قائمة الحظر والاستعادة (فك الحظر)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    if (block) "سيتم إرسال أمر حظر العنوان $mac عبر MAC Filter داخل الراوتر."
-                    else "سيتم إزالة العنوان $mac من قائمة الحظر داخل الراوتر."
+                    "إدارة كل الأجهزة المحظورة من مكان واحد داخل التطبيق، مع إمكانية سحب القائمة الحالية من الراوتر أو الاستعادة بضغطة واحدة.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            },
-            confirmButton = {
+                Spacer(Modifier.height(10.dp))
                 Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = if (block) AppColors.Rose else AppColors.Emerald),
+                    onClick = onSyncFromRouter,
+                    enabled = !isSyncing,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isSyncing) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    } else {
+                        Icon(Icons.Rounded.Sync, null, Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isSyncing) "جاري سحب قائمة الحظر..." else "سحب قائمة الحظر من الراوتر")
+                }
+                Spacer(Modifier.height(8.dp))
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    OutlinedTextField(
+                        value = manualMac,
+                        onValueChange = { manualMac = it },
+                        label = { Text("MAC للحظر اليدوي (AA:BB:CC:DD:EE:FF)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = manualName,
+                    onValueChange = { manualName = it },
+                    label = { Text("اسم الجهاز (اختياري)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
                     onClick = {
-                        confirmMacAction = null
-                        val info = routerInfo
-                        if (info == null) {
-                            onOpenRouterAction(RouterAction.MAC_FILTER)
-                            return@Button
+                        val normalized = RouterAutomationEngine.normalizeMac(manualMac)
+                        if (normalized == null) {
+                            Toast.makeText(context, "أدخل عنوان MAC صحيح مكوّن من 12 رقم وحرف", Toast.LENGTH_SHORT).show()
+                        } else {
+                            onRequestBlock(normalized, manualName.trim(), "")
+                            manualMac = ""
+                            manualName = ""
                         }
-                        scope.launch {
-                            busyMac = mac
-                            val res = RouterAutomationEngine.setMacBlock(context, info, adminUser, adminPass, mac, block)
-                            when (res) {
-                                is AutomationResult.Success -> {
-                                    liveStatus = res.message
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                }
-                                is AutomationResult.NeedsManualAction -> {
-                                    liveStatus = res.message
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                    onOpenRouterAction(res.action)
-                                }
-                                is AutomationResult.NeedsAuth -> {
-                                    liveStatus = res.message
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                }
-                                is AutomationResult.Failed -> {
-                                    liveStatus = res.message
-                                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                }
+                    },
+                    enabled = manualMac.isNotBlank() && busyMac == null,
+                    colors = ButtonDefaults.buttonColors(containerColor = AppColors.Rose),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Block, null, Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("إضافة لقائمة الحظر وتطبيق بالراوتر")
+                }
+                TextButton(onClick = onOpenMacFilterManual, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.OpenInBrowser, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("أو افتح صفحة فلتر MAC في الراوتر يدوياً")
+                }
+            }
+        }
+
+        if (statusMessage.isNotBlank() || debugReport.isNotBlank()) {
+            item {
+                InAppDiagnosticCard(
+                    statusMessage = statusMessage,
+                    statusIsError = statusIsError,
+                    debugReport = debugReport,
+                    manualButtonLabel = "فتح يدوياً",
+                    onManualClick = onOpenMacFilterManual
+                )
+            }
+        }
+
+        if (blockedList.isEmpty()) {
+            item {
+                ModernCard {
+                    Text(
+                        "لا توجد أجهزة في قائمة الحظر حالياً.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "اضغط «سحب قائمة الحظر من الراوتر» بالأعلى لجلب أي أجهزة محظورة مسبقاً، أو احظر أي جهاز من تبويب «الأجهزة».",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            items(blockedList, key = { it.mac }) { entry ->
+                val isBusy = busyMac == entry.mac
+                GlassCard(glowColor = if (entry.syncedToRouter) AppColors.Rose else AppColors.Amber) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(entry.name.ifBlank { "جهاز محظور" }, fontWeight = FontWeight.Bold)
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(
+                                    (if (entry.ip.isNotBlank()) "${entry.ip} • " else "") + entry.mac,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AppColors.Cyan
+                                )
                             }
-                            busyMac = null
+                            Spacer(Modifier.height(4.dp))
+                            StatusPill(
+                                text = if (entry.syncedToRouter) "محظور بالراوتر" else "محفوظ محلياً — أعد المحاولة",
+                                color = if (entry.syncedToRouter) AppColors.Rose else AppColors.Amber
+                            )
+                        }
+                        IconButton(onClick = {
+                            clipboard.setText(AnnotatedString(entry.mac))
+                            Toast.makeText(context, "تم نسخ ${entry.mac}", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(Icons.Rounded.ContentCopy, "نسخ MAC", Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = { onRemoveLocalOnly(entry.mac) }) {
+                            Icon(Icons.Rounded.DeleteOutline, "إزالة من القائمة", Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                ) { Text(if (block) "حظر الآن" else "فك الآن") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmMacAction = null }) { Text("إلغاء") }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onRequestUnblock(entry) },
+                            enabled = !isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = AppColors.Emerald),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                            } else {
+                                Icon(Icons.Rounded.Restore, null, Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(5.dp))
+                            Text("استعادة / فك الحظر")
+                        }
+                        if (!entry.syncedToRouter) {
+                            OutlinedButton(
+                                onClick = { onRequestBlock(entry.mac, entry.name, entry.ip) },
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.LockOpen, null, Modifier.size(16.dp), tint = AppColors.Rose)
+                                Spacer(Modifier.width(5.dp))
+                                Text("إعادة الحظر")
+                            }
+                        }
+                    }
+                }
             }
-        )
+        }
     }
 }
 
@@ -564,7 +997,7 @@ private fun WifiAndQrTab(
     adminUser: String,
     adminPass: String,
     onSaveWifiConfig: (WifiConfig) -> Unit,
-    onApplyInRouter: () -> Unit
+    onOpenRouterWifiManual: () -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -582,6 +1015,8 @@ private fun WifiAndQrTab(
 
     var isApplying by remember { mutableStateOf(false) }
     var wifiStatus by remember { mutableStateOf("") }
+    var wifiIsError by remember { mutableStateOf(false) }
+    var wifiDebug by remember { mutableStateOf("") }
     var confirmApply by remember { mutableStateOf(false) }
 
     val passStrength = remember(password) {
@@ -694,15 +1129,7 @@ private fun WifiAndQrTab(
                         Text("حفظ مشفر")
                     }
                     OutlinedButton(
-                        onClick = {
-                            if (routerInfo == null) {
-                                if (password.isNotBlank()) clipboard.setText(AnnotatedString(password))
-                                Toast.makeText(context, "تم نسخ الباسورد وفتح صفحة الواي فاي", Toast.LENGTH_SHORT).show()
-                                onApplyInRouter()
-                            } else {
-                                confirmApply = true
-                            }
-                        },
+                        onClick = { confirmApply = true },
                         enabled = !isApplying,
                         modifier = Modifier.weight(1f)
                     ) {
@@ -715,22 +1142,30 @@ private fun WifiAndQrTab(
                         Text(if (isApplying) "جاري التطبيق..." else "تطبيق تلقائي")
                     }
                 }
-                if (wifiStatus.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(wifiStatus, style = MaterialTheme.typography.labelSmall, color = AppColors.Cyan)
-                }
                 TextButton(
                     onClick = {
                         if (password.isNotBlank()) clipboard.setText(AnnotatedString(password))
                         Toast.makeText(context, "تم نسخ الباسورد وفتح صفحة الواي فاي", Toast.LENGTH_SHORT).show()
-                        onApplyInRouter()
+                        onOpenRouterWifiManual()
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Rounded.ContentCopy, null, Modifier.size(15.dp))
+                    Icon(Icons.Rounded.OpenInBrowser, null, Modifier.size(15.dp))
                     Spacer(Modifier.width(5.dp))
                     Text("أو افتح صفحة الواي فاي يدوياً")
                 }
+            }
+        }
+
+        if (wifiStatus.isNotBlank() || wifiDebug.isNotBlank()) {
+            item {
+                InAppDiagnosticCard(
+                    statusMessage = wifiStatus,
+                    statusIsError = wifiIsError,
+                    debugReport = wifiDebug,
+                    manualButtonLabel = "فتح يدوياً",
+                    onManualClick = onOpenRouterWifiManual
+                )
             }
         }
 
@@ -785,6 +1220,8 @@ private fun WifiAndQrTab(
                     val info = routerInfo ?: return@Button
                     scope.launch {
                         isApplying = true
+                        wifiIsError = false
+                        wifiDebug = ""
                         wifiStatus = "جاري تطبيق إعدادات الواي فاي داخل الراوتر..."
                         val res = RouterAutomationEngine.updateWifiSettings(
                             context = context,
@@ -808,21 +1245,24 @@ private fun WifiAndQrTab(
                                     )
                                 )
                                 wifiStatus = res.message
+                                wifiIsError = false
                                 Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
                             }
                             is AutomationResult.NeedsManualAction -> {
                                 if (password.isNotBlank()) clipboard.setText(AnnotatedString(password))
-                                wifiStatus = res.message
-                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-                                onApplyInRouter()
+                                wifiStatus = res.message + " (تم نسخ الباسورد للحافظة)."
+                                wifiIsError = true
+                                wifiDebug = res.debugInfo
                             }
                             is AutomationResult.NeedsAuth -> {
                                 wifiStatus = res.message
-                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                wifiIsError = true
+                                wifiDebug = res.debugInfo
                             }
                             is AutomationResult.Failed -> {
                                 wifiStatus = res.message
-                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                wifiIsError = true
+                                wifiDebug = res.debugInfo
                             }
                         }
                         isApplying = false
