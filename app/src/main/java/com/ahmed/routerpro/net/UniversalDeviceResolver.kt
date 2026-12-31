@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -34,25 +35,35 @@ data class ResolvedDeviceInfo(
 
 object UniversalDeviceResolver {
 
+    @Volatile
+    private var appContext: Context? = null
+
+    fun bindContext(context: Context) {
+        appContext = context.applicationContext
+    }
+
     private val ipv4Regex = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
+    private val raopMacPrefixRegex = Regex("""^[0-9A-Fa-f]{12}@""")
+    private val realmRegex = Regex("""(?i)realm\s*=\s*"([^"]{2,42})"""")
+
     private val mdnsServices = listOf(
         "_googlecast._tcp.local",
+        "_androidtvremote2._tcp.local",
         "_airplay._tcp.local",
         "_raop._tcp.local",
         "_ipp._tcp.local",
         "_http._tcp.local",
         "_smb._tcp.local",
+        "_workstation._tcp.local",
         "_device-info._tcp.local"
     )
 
-    /**
-     * يكتشف أسماء وأنواع الأجهزة المتصلة على أي شبكة واي فاي ومن أي هاتف أندرويد
-     * بدون الحاجة لتسجيل الدخول إلى الراوتر أو معرفة موديله.
-     */
     suspend fun resolveAll(
-        context: Context,
+        context: Context? = null,
         ips: List<String>,
-        gatewayIp: String
+        gatewayIp: String,
+        preloadedSsdp: Map<String, ResolvedDeviceInfo>? = null,
+        preloadedMdns: Map<String, ResolvedDeviceInfo>? = null
     ): Map<String, ResolvedDeviceInfo> = withContext(Dispatchers.IO) {
         val cleanIps = ips
             .map { it.trim() }
@@ -61,12 +72,11 @@ object UniversalDeviceResolver {
 
         if (cleanIps.isEmpty()) return@withContext emptyMap()
 
-        coroutineScope {
-            val ssdpDeferred = async { discoverSsdpDevices(timeoutMs = 2200) }
-            val mdnsDeferred = async { discoverMdnsBroadcast(context, timeoutMs = 2000) }
+        val effectiveContext = context ?: appContext
 
-            val ssdpMap = ssdpDeferred.await()
-            val mdnsMap = mdnsDeferred.await()
+        coroutineScope {
+            val ssdpMap = preloadedSsdp ?: async { discoverSsdpDevices(timeoutMs = 2200) }.await()
+            val mdnsMap = preloadedMdns ?: async { discoverMdnsBroadcast(effectiveContext, timeoutMs = 2000) }.await()
 
             val limiter = Semaphore(12)
             val results = cleanIps.map { ip ->
@@ -119,11 +129,12 @@ object UniversalDeviceResolver {
 
         val deviceType = when {
             ip == gatewayIp -> "راوتر"
-            ssdpInfo?.deviceType?.isNotBlank() == true -> ssdpInfo.deviceType
+            ssdpInfo?.deviceType?.isNotBlank() == true && ssdpInfo.deviceType != "جهاز متصل" -> ssdpInfo.deviceType
             else -> classifyDevice(
                 name = finalName,
                 manufacturer = manufacturer,
                 server = probe.serverHeader,
+                wwwAuth = probe.wwwAuthHeader,
                 openPorts = probe.openPorts
             )
         }
@@ -170,12 +181,13 @@ object UniversalDeviceResolver {
     // ---------------------------------------------------------
     // 2) mDNS Multicast Discovery (iPhone / Mac / TV / Printers)
     // ---------------------------------------------------------
-    private fun discoverMdnsBroadcast(
-        context: Context,
-        timeoutMs: Int
+    fun discoverMdnsBroadcast(
+        context: Context? = null,
+        timeoutMs: Int = 2000
     ): Map<String, ResolvedDeviceInfo> {
         val map = ConcurrentHashMap<String, ResolvedDeviceInfo>()
-        val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val effectiveContext = context ?: appContext
+        val wifiManager = effectiveContext?.applicationContext?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val lock = runCatching {
             wifiManager?.createMulticastLock("routerpro_mdns")?.apply {
                 setReferenceCounted(false)
@@ -235,20 +247,24 @@ object UniversalDeviceResolver {
     // ---------------------------------------------------------
     // 3) SSDP / UPnP (Smart TV / Console / Camera / Routers)
     // ---------------------------------------------------------
-    private suspend fun discoverSsdpDevices(timeoutMs: Int): Map<String, ResolvedDeviceInfo> {
+    suspend fun discoverSsdpDevices(timeoutMs: Int = 2200): Map<String, ResolvedDeviceInfo> {
         val locations = linkedMapOf<String, String>()
         runCatching {
-            val searchPayload = (
-                "M-SEARCH * HTTP/1.1\r\n" +
-                    "HOST: 239.255.255.250:1900\r\n" +
-                    "MAN: \"ssdp:discover\"\r\n" +
-                    "MX: 2\r\n" +
-                    "ST: ssdp:all\r\n\r\n"
-                ).toByteArray(StandardCharsets.UTF_8)
-
+            val stList = listOf("ssdp:all", "upnp:rootdevice")
             DatagramSocket().use { socket ->
                 val target = InetAddress.getByName("239.255.255.250")
-                socket.send(DatagramPacket(searchPayload, searchPayload.size, target, 1900))
+                for ((idx, st) in stList.withIndex()) {
+                    val searchPayload = (
+                        "M-SEARCH * HTTP/1.1\r\n" +
+                            "HOST: 239.255.255.250:1900\r\n" +
+                            "MAN: \"ssdp:discover\"\r\n" +
+                            "MX: 2\r\n" +
+                            "ST: $st\r\n\r\n"
+                        ).toByteArray(StandardCharsets.UTF_8)
+                    runCatching { socket.send(DatagramPacket(searchPayload, searchPayload.size, target, 1900)) }
+                    if (idx == 0) delay(120)
+                }
+
                 val deadline = System.currentTimeMillis() + timeoutMs
                 val buf = ByteArray(2048)
                 val locRegex = Regex("""(?i)location\s*:\s*(http[^\r\n]+)""")
@@ -283,11 +299,11 @@ object UniversalDeviceResolver {
             locations.entries.map { (ip, locUrl) ->
                 async {
                     limiter.withPermit {
-                        val (xml, server) = fetchHttpLimited(locUrl, timeoutMs = 1500, maxBytes = 32_000)
+                        val probe = fetchHttpLimited(locUrl, timeoutMs = 1500, maxBytes = 32_000)
                             ?: return@withPermit null
-                        val friendly = extractXmlTag(xml, "friendlyName")
-                        val manufacturer = extractXmlTag(xml, "manufacturer")
-                        val model = extractXmlTag(xml, "modelName")
+                        val friendly = extractXmlTag(probe.body, "friendlyName")
+                        val manufacturer = extractXmlTag(probe.body, "manufacturer")
+                        val model = extractXmlTag(probe.body, "modelName")
                         val label = when {
                             friendly.isNotBlank() -> friendly
                             model.isNotBlank() && manufacturer.isNotBlank() -> "$manufacturer $model"
@@ -298,7 +314,7 @@ object UniversalDeviceResolver {
                         ip to ResolvedDeviceInfo(
                             ip = ip,
                             bestName = label,
-                            deviceType = classifyDevice(label, manufacturer, server, emptySet()),
+                            deviceType = classifyDevice(label, manufacturer, probe.server, probe.wwwAuth, emptySet()),
                             manufacturer = manufacturer,
                             source = "SSDP"
                         )
@@ -313,17 +329,14 @@ object UniversalDeviceResolver {
     // ---------------------------------------------------------
     private fun queryNetBiosName(ip: String, timeoutMs: Int): String {
         val packetBytes = ByteArray(50)
-        // Header (12 bytes)
         packetBytes[0] = 0xA1.toByte()
         packetBytes[1] = 0xB2.toByte()
-        packetBytes[5] = 0x01.toByte() // QDCOUNT = 1
-        // Encoded wildcard name "*" (32 bytes)
+        packetBytes[5] = 0x01.toByte()
         packetBytes[12] = 0x20.toByte()
         packetBytes[13] = 'C'.code.toByte()
         packetBytes[14] = 'K'.code.toByte()
         for (i in 15..44) packetBytes[i] = 'A'.code.toByte()
         packetBytes[45] = 0x00.toByte()
-        // QTYPE = NBSTAT (0x0021), QCLASS = IN (0x0001)
         packetBytes[46] = 0x00.toByte()
         packetBytes[47] = 0x21.toByte()
         packetBytes[48] = 0x00.toByte()
@@ -348,7 +361,7 @@ object UniversalDeviceResolver {
                 }
                 pos = skipDnsName(buf, len, pos)
                 if (pos < 0 || pos + 11 > len) return@use ""
-                pos += 10 // TYPE(2) + CLASS(2) + TTL(4) + RDLENGTH(2)
+                pos += 10
 
                 val numNames = buf[pos].toInt() and 0xFF
                 pos++
@@ -369,33 +382,41 @@ object UniversalDeviceResolver {
     }
 
     // ---------------------------------------------------------
-    // 5) فحص البورتات + Google Cast + HTTP Title
+    // 5) فحص البورتات + Google Cast + HTTP Title + 401 Realm
     // ---------------------------------------------------------
+    private data class HttpProbe(
+        val body: String,
+        val server: String,
+        val wwwAuth: String
+    )
+
     private data class ProbeResult(
         val openPorts: Set<Int> = emptySet(),
         val friendlyName: String = "",
         val manufacturer: String = "",
         val httpTitle: String = "",
         val serverHeader: String = "",
+        val wwwAuthHeader: String = "",
         val source: String = ""
     )
 
     private suspend fun probePortsAndBanners(ip: String): ProbeResult = coroutineScope {
-        val ports = listOf(62078, 8008, 9100, 5555, 445, 554, 80, 8080, 22)
+        val ports = listOf(62078, 8008, 8009, 9100, 5555, 445, 139, 554, 80, 8080, 22, 53)
         val openSet = ports.map { port ->
-            async { if (isPortOpen(ip, port, timeoutMs = 240)) port else null }
+            async { if (isPortOpen(ip, port, timeoutMs = 220)) port else null }
         }.awaitAll().filterNotNull().toSet()
 
         var friendly = ""
         var maker = ""
         var title = ""
         var server = ""
+        var wwwAuth = ""
         var source = if (openSet.isNotEmpty()) "Port" else ""
 
-        // شاشات Chromecast / Google TV بتدي اسمها الحقيقي من هنا
         if (8008 in openSet) {
             fetchHttpLimited("http://$ip:8008/setup/eureka_info", timeoutMs = 1100, maxBytes = 12_000)
-                ?.first
+                ?.body
+                ?.takeIf { it.isNotBlank() }
                 ?.let { jsonText ->
                     runCatching {
                         val obj = JSONObject(jsonText)
@@ -412,17 +433,22 @@ object UniversalDeviceResolver {
         if (friendly.isBlank() && (80 in openSet || 8080 in openSet)) {
             val httpPort = if (80 in openSet) 80 else 8080
             fetchHttpLimited("http://$ip:$httpPort/", timeoutMs = 1000, maxBytes = 8_000)
-                ?.let { (body, srv) ->
-                    server = srv
+                ?.let { http ->
+                    server = http.server
+                    wwwAuth = http.wwwAuth
                     val rawTitle = Regex(
                         """<title[^>]*>(.*?)</title>""",
                         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-                    ).find(body)?.groupValues?.get(1).orEmpty()
+                    ).find(http.body)?.groupValues?.get(1).orEmpty()
                     val cleaned = cleanXmlValue(rawTitle)
-                    if (cleaned.length in 2..42 &&
-                        !cleaned.lowercase(Locale.US).let { it in setOf("login", "index", "home", "welcome", "error", "404", "403") }
-                    ) {
+                    val badTitles = setOf("login", "index", "home", "welcome", "error", "404", "403", "401", "redirect", "loading")
+                    if (cleaned.length in 2..42 && cleaned.lowercase(Locale.US) !in badTitles) {
                         title = cleaned
+                    } else if (wwwAuth.isNotBlank()) {
+                        val realm = realmRegex.find(wwwAuth)?.groupValues?.get(1).orEmpty().trim()
+                        if (realm.length in 2..42 && realm.lowercase(Locale.US) !in badTitles) {
+                            title = realm
+                        }
                     }
                 }
         }
@@ -433,6 +459,7 @@ object UniversalDeviceResolver {
             manufacturer = maker,
             httpTitle = title,
             serverHeader = server,
+            wwwAuthHeader = wwwAuth,
             source = source
         )
     }
@@ -449,7 +476,7 @@ object UniversalDeviceResolver {
         urlStr: String,
         timeoutMs: Int = 1400,
         maxBytes: Int = 24_000
-    ): Pair<String, String>? {
+    ): HttpProbe? {
         val uri = runCatching { URI(urlStr) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
         if (scheme != "http" && scheme != "https") return null
@@ -465,8 +492,14 @@ object UniversalDeviceResolver {
                 setRequestProperty("Connection", "close")
             }
             val code = conn!!.responseCode
-            if (code !in 200..399) return@runCatching null
             val server = conn!!.getHeaderField("Server").orEmpty()
+            val wwwAuth = conn!!.getHeaderField("WWW-Authenticate").orEmpty()
+
+            if (code == 401) {
+                return@runCatching HttpProbe("", server, wwwAuth)
+            }
+            if (code !in 200..399) return@runCatching null
+
             val body = conn!!.inputStream.use { stream ->
                 val buf = ByteArray(4096)
                 val out = ByteArrayOutputStream()
@@ -479,7 +512,7 @@ object UniversalDeviceResolver {
                 }
                 out.toString(StandardCharsets.UTF_8.name())
             }
-            body to server
+            HttpProbe(body, server, wwwAuth)
         }.getOrNull().also {
             runCatching { conn?.disconnect() }
         }
@@ -496,15 +529,14 @@ object UniversalDeviceResolver {
 
     private fun buildDnsQuery(domain: String, qType: Int, unicastResponse: Boolean): ByteArray {
         val out = ByteArrayOutputStream()
-        // Transaction ID
-        out.write(0x12)
-        out.write(0x34)
-        // Flags: standard query (RD=1 للـ DNS العادي)
-        out.write(if (unicastResponse) 0x00 else 0x01)
-        out.write(0x00)
-        // QDCOUNT = 1
+        if (unicastResponse) {
+            out.write(0x00); out.write(0x00)
+            out.write(0x00); out.write(0x00)
+        } else {
+            out.write(0x12); out.write(0x34)
+            out.write(0x01); out.write(0x00)
+        }
         out.write(0x00); out.write(0x01)
-        // ANCOUNT, NSCOUNT, ARCOUNT = 0
         repeat(6) { out.write(0x00) }
 
         val labels = domain.trim('.').split('.').filter { it.isNotEmpty() }
@@ -514,10 +546,8 @@ object UniversalDeviceResolver {
             out.write(bytes)
         }
         out.write(0x00)
-        // QTYPE
         out.write((qType ushr 8) and 0xFF)
         out.write(qType and 0xFF)
-        // QCLASS (IN=1, ومع QU=1 في mDNS عشان يرد مباشرة على السوكت)
         out.write(if (unicastResponse) 0x80 else 0x00)
         out.write(0x01)
         return out.toByteArray()
@@ -552,11 +582,11 @@ object UniversalDeviceResolver {
             if (rdataEnd > len) return DnsParsed(ptrs, friendly, model)
 
             when (type) {
-                12 -> { // PTR
+                12 -> {
                     val name = readDnsName(data, len, rdataStart)
                     if (name.isNotBlank()) ptrs.add(name)
                 }
-                16 -> { // TXT
+                16 -> {
                     var tp = rdataStart
                     while (tp < rdataEnd) {
                         val tl = data[tp].toInt() and 0xFF
@@ -575,7 +605,7 @@ object UniversalDeviceResolver {
                         }
                     }
                 }
-                33 -> { // SRV
+                33 -> {
                     if (rdLen > 6) {
                         val target = readDnsName(data, len, rdataStart + 6)
                         if (target.isNotBlank()) ptrs.add(target)
@@ -612,7 +642,9 @@ object UniversalDeviceResolver {
             if (l == 0) break
             if ((l and 0xC0) == 0xC0) {
                 if (pos + 1 >= len) break
-                pos = ((l and 0x3F) shl 8) or (data[pos + 1].toInt() and 0xFF)
+                val ptr = ((l and 0x3F) shl 8) or (data[pos + 1].toInt() and 0xFF)
+                if (ptr >= len) break
+                pos = ptr
                 jumps++
                 continue
             }
@@ -627,11 +659,11 @@ object UniversalDeviceResolver {
     }
 
     private fun cleanMdnsInstance(raw: String): String {
-        val cut = raw.substringBefore("._").trim()
+        val cut = raw.substringBefore("._").trim().replace(raopMacPrefixRegex, "")
         return cleanHostName(cut)
     }
 
-    private fun cleanHostName(raw: String): String {
+    fun cleanHostName(raw: String): String {
         var name = raw.trim().trimEnd('.')
         val suffixes = listOf(".home.arpa", ".localdomain", ".local", ".lan", ".home", ".hgw", ".router")
         for (s in suffixes) {
@@ -642,6 +674,7 @@ object UniversalDeviceResolver {
         val low = name.lowercase(Locale.US)
         if (name.length < 2 || ipv4Regex.matches(name)) return ""
         if (low.contains("in-addr") || low.startsWith("_")) return ""
+        if (low in setOf("unknown", "localhost", "null", "none", "*")) return ""
         return name.take(48)
     }
 
@@ -667,22 +700,32 @@ object UniversalDeviceResolver {
         name: String,
         manufacturer: String,
         server: String,
+        wwwAuth: String,
         openPorts: Set<Int>
     ): String {
-        val blob = "$name $manufacturer $server".lowercase(Locale.US)
+        val blob = "$name $manufacturer $server $wwwAuth".lowercase(Locale.US)
         return when {
             62078 in openPorts || blob.contains("iphone") || blob.contains("ipad") -> "آيفون / iPad"
             blob.contains("macbook") || blob.contains("imac") -> "جهاز Mac"
             blob.contains("playstation") || blob.contains("ps4") || blob.contains("ps5") || blob.contains("xbox") -> "جهاز ألعاب"
-            8008 in openPorts || blob.contains("chromecast") || blob.contains("samsung") && blob.contains("tv") ||
-                blob.contains("webos") || blob.contains("bravia") || blob.contains("smart tv") || blob.contains("android tv") -> "تلفاز ذكي"
-            9100 in openPorts || blob.contains("printer") || blob.contains("deskjet") || blob.contains("laserjet") || blob.contains("epson") || blob.contains("canon") -> "طابعة شبكية"
-            554 in openPorts || blob.contains("camera") || blob.contains("hikvision") || blob.contains("dahua") || blob.contains("ipcam") -> "كاميرا مراقبة"
-            445 in openPorts || blob.contains("desktop-") || blob.contains("laptop-") || blob.contains("windows") -> "كمبيوتر Windows"
-            blob.contains("redmi") || blob.contains("xiaomi") || blob.contains("realme") || blob.contains("oppo") ||
-                blob.contains("samsung") || blob.contains("galaxy") || blob.contains("vivo") || blob.contains("huawei") ||
-                blob.contains("honor") || blob.contains("android") || 5555 in openPorts -> "هاتف أندرويد"
-            blob.contains("router") || blob.contains("gateway") || blob.contains("zte") || blob.contains("tp-link") || blob.contains("d-link") -> "راوتر / مقوّي"
+            8008 in openPorts || 8009 in openPorts || blob.contains("chromecast") ||
+                (blob.contains("samsung") && blob.contains("tv")) || blob.contains("webos") ||
+                blob.contains("bravia") || blob.contains("smart tv") || blob.contains("android tv") -> "تلفاز ذكي"
+            9100 in openPorts || blob.contains("printer") || blob.contains("deskjet") ||
+                blob.contains("laserjet") || blob.contains("epson") || blob.contains("canon") -> "طابعة شبكية"
+            554 in openPorts || blob.contains("camera") || blob.contains("hikvision") ||
+                blob.contains("dahua") || blob.contains("ipcam") || blob.contains("nvr") || blob.contains("dvr") -> "كاميرا مراقبة"
+            445 in openPorts || 139 in openPorts || blob.contains("desktop-") ||
+                blob.contains("laptop-") || blob.contains("windows") -> "كمبيوتر Windows"
+            blob.contains("redmi") || blob.contains("xiaomi") || blob.contains("realme") ||
+                blob.contains("oppo") || blob.contains("samsung") || blob.contains("galaxy") ||
+                blob.contains("vivo") || blob.contains("huawei") || blob.contains("honor") ||
+                blob.contains("android") || 5555 in openPorts -> "هاتف أندرويد"
+            53 in openPorts || blob.contains("router") || blob.contains("gateway") ||
+                blob.contains("zte") || blob.contains("h188a") || blob.contains("dg8045") ||
+                blob.contains("hg630") || blob.contains("hg633") || blob.contains("vn020") ||
+                blob.contains("archer") || blob.contains("tp-link") || blob.contains("d-link") ||
+                blob.contains("mikrotik") -> "راوتر / مقوّي"
             22 in openPorts -> "سيرفر / Linux"
             else -> "جهاز متصل"
         }
